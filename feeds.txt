@@ -1,3 +1,4 @@
+# One RSS/Atom feed URL per line. Lines beginning with # are ignored.
 https://feeds.arstechnica.com/arstechnica/index
 https://www.theverge.com/rss/index.xml
 https://techcrunch.com/feed/

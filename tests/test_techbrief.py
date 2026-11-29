@@ -1,0 +1,198 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from src.techbrief import (
+    Story,
+    can_post_now,
+    clean_text,
+    is_duplicate_story,
+    load_history,
+    normalize_url,
+    parse_ai_response,
+    publish_to_facebook,
+    save_history,
+    score_story,
+    select_and_publish,
+    story_sort_key,
+    titles_look_similar,
+)
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class TechBriefTests(unittest.TestCase):
+    def test_clean_text_removes_markup(self):
+        self.assertEqual(clean_text("<p>Hello&nbsp;world</p>"), "Hello world")
+
+    def test_ai_keyword_scores_higher_than_generic_text(self):
+        now = datetime.now(timezone.utc)
+        ai_score = score_story("OpenAI announces a new AI model", "", now, now)
+        generic_score = score_story("Company announces quarterly results", "", now, now)
+        self.assertGreater(ai_score, generic_score)
+
+    def test_keyword_matching_uses_word_boundaries(self):
+        now = datetime.now(timezone.utc)
+        self.assertEqual(score_story("Inspection of metadata headers", "", None, now), 0)
+        self.assertGreater(score_story("Meta announces new headset", "", None, now), 0)
+
+    def test_normalize_url_strips_tracking_and_trailing_slash(self):
+        url_a = "https://Example.com/news/ai-launch/?utm_source=rss&fbclid=123#top"
+        url_b = "https://example.com/news/ai-launch"
+        self.assertEqual(normalize_url(url_a), normalize_url(url_b))
+
+    def test_duplicate_detection_matches_url_and_similar_titles(self):
+        history = {
+            "last_posted_at": "2026-11-29T10:00:00+00:00",
+            "posts": [
+                {
+                    "url": "https://example.com/openai-model?utm_medium=feed",
+                    "normalized_url": "https://example.com/openai-model",
+                    "title": "OpenAI launches new reasoning model for developers",
+                    "posted_at": "2026-11-29T10:00:00+00:00",
+                }
+            ],
+        }
+        same_url = Story("Different headline", "https://example.com/openai-model/", "Src", "2026-11-29T12:00:00+00:00", "Summary", 10)
+        similar_title = Story(
+            "OpenAI launches its new reasoning model for developers worldwide",
+            "https://other.example.org/story",
+            "Other",
+            "2026-11-29T12:00:00+00:00",
+            "Summary",
+            10,
+        )
+        distinct = Story("NVIDIA reveals next-gen data center GPU", "https://other.example.org/nvidia", "Other", "2026-11-29T12:00:00+00:00", "Summary", 10)
+
+        self.assertTrue(is_duplicate_story(same_url, history))
+        self.assertTrue(is_duplicate_story(similar_title, history))
+        self.assertFalse(is_duplicate_story(distinct, history))
+        self.assertFalse(titles_look_similar("Apple releases iOS update", "NVIDIA unveils GPU"))
+
+    def test_unknown_published_sorts_below_dated_story_on_score_tie(self):
+        dated = Story("Dated", "https://a.example", "Src", "2026-11-29T10:00:00+00:00", "", 10)
+        undated = Story("Undated", "https://b.example", "Src", "Unknown", "", 10)
+        ordered = sorted([undated, dated], key=story_sort_key, reverse=True)
+        self.assertEqual(ordered[0].title, "Dated")
+
+    def test_cooldown_enforces_minimum_hours(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        history = {"last_posted_at": (now - timedelta(hours=2)).isoformat(), "posts": []}
+        allowed, reason = can_post_now(history, now, min_hours_between_posts=4)
+        self.assertFalse(allowed)
+        self.assertIn("cooldown_active", reason)
+
+        history_old = {"last_posted_at": (now - timedelta(hours=5)).isoformat(), "posts": []}
+        allowed_old, _ = can_post_now(history_old, now, min_hours_between_posts=4)
+        self.assertTrue(allowed_old)
+
+    def test_parse_ai_response_accepts_valid_json_and_sanitizes_em_dash(self):
+        raw = json.dumps({
+            "approved": True,
+            "reason": "Reputable primary announcement",
+            "caption": "AI Update — OpenAI released a new developer tool today with faster latency and lower costs.\n\n#AI #TechNews",
+        })
+        approved, caption, reason = parse_ai_response(raw)
+        self.assertTrue(approved)
+        self.assertNotIn("\u2014", caption)
+        self.assertEqual(reason, "Reputable primary announcement")
+
+    def test_parse_ai_response_rejects_unapproved_or_invalid(self):
+        rejected = json.dumps({"approved": False, "reason": "Unverified rumor", "caption": ""})
+        approved, caption, reason = parse_ai_response(rejected)
+        self.assertFalse(approved)
+        self.assertIsNone(caption)
+        self.assertEqual(reason, "Unverified rumor")
+
+        bad_ok, bad_caption, _ = parse_ai_response("not json")
+        self.assertFalse(bad_ok)
+        self.assertIsNone(bad_caption)
+
+    def test_history_roundtrip_and_pruning(self):
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "posted_history.json"
+            save_history({
+                "last_posted_at": now.isoformat(),
+                "posts": [
+                    {"url": "https://old.example", "title": "Old", "posted_at": (now - timedelta(days=30)).isoformat()},
+                    {"url": "https://recent.example", "title": "Recent", "posted_at": (now - timedelta(days=1)).isoformat()},
+                ],
+            }, path=path)
+            loaded = load_history(path=path, retention_days=14)
+            self.assertEqual(len(loaded["posts"]), 1)
+            self.assertEqual(loaded["posts"][0]["url"], "https://recent.example")
+
+    def test_publish_to_facebook_uses_bearer_header_and_blocks_unapproved(self):
+        unapproved = Story("Title", "https://a.example", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10, ai_caption="Draft", ai_status="skipped_no_api_key")
+        ok, post_id, status = publish_to_facebook(unapproved, "123", "secret-token")
+        self.assertFalse(ok)
+        self.assertIsNone(post_id)
+        self.assertEqual(status, "skipped_unapproved_caption")
+
+        approved = Story("Title", "https://a.example", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10, ai_caption="Valid caption for Facebook.", ai_status="approved")
+        captured_requests = []
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if req.get_method() == "GET":
+                return _FakeHTTPResponse({"access_token": "page-token-xyz", "id": "123"})
+            return _FakeHTTPResponse({"id": "123_456"})
+
+        with patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+            ok, post_id, status = publish_to_facebook(approved, "123", "system-token")
+
+        self.assertTrue(ok)
+        self.assertEqual(post_id, "123_456")
+        self.assertEqual(status, "published")
+        self.assertEqual(captured_requests[1].get_header("Authorization"), "Bearer page-token-xyz")
+        self.assertNotIn("token", captured_requests[1].full_url.lower())
+
+    def test_select_and_publish_skips_rejected_and_publishes_next(self):
+        s1 = Story("Deal: 50% off laptop", "https://a.example/deal", "Src", "2026-11-29T11:00:00+00:00", "Buy now", 15)
+        s2 = Story("NVIDIA announces new GPU", "https://a.example/gpu", "Src", "2026-11-29T10:00:00+00:00", "Specs details", 14)
+        history = {"last_posted_at": None, "posts": []}
+
+        ai_results = [
+            (None, "rejected_by_ai", "Shopping deal"),
+            ("NVIDIA unveiled its new GPU today with upgraded memory bandwidth.\n\n#NVIDIA #GPU", "approved", "Primary announcement"),
+        ]
+        with patch("src.techbrief.generate_gemini_caption", side_effect=ai_results), \
+             patch("src.techbrief.publish_to_facebook", return_value=(True, "123_999", "published")):
+            evaluated, summary = select_and_publish(
+                stories=[s1, s2],
+                history=history,
+                auto_post=True,
+                min_post_score=6,
+                min_hours_between_posts=4,
+                max_posts_per_run=1,
+                max_ai_candidates=5,
+                page_id="123",
+                fb_token="tok",
+                graph_version="v21.0",
+            )
+
+        self.assertEqual(summary["posts_published"], 1)
+        self.assertEqual(evaluated[0].post_status, "skipped_rejected_by_ai")
+        self.assertEqual(evaluated[1].post_status, "published")
+        self.assertEqual(len(history["posts"]), 1)
+        self.assertEqual(history["posts"][0]["post_id"], "123_999")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,63 @@
+name: The Tech Brief - Collect & Auto-Publish
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */2 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tech-brief-collector
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Collect, evaluate, and auto-publish
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          AUTO_POST: ${{ vars.AUTO_POST || 'true' }}
+          MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '6' }}
+          MIN_HOURS_BETWEEN_POSTS: ${{ vars.MIN_HOURS_BETWEEN_POSTS || '4' }}
+          MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '1' }}
+          MAX_STORIES: "15"
+          LOOKBACK_HOURS: "72"
+        run: python -m src.techbrief
+
+      - name: Save posted history
+        run: |
+          if [ -n "$(git status --porcelain data/posted_history.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/posted_history.json
+            git commit -m "chore: update posted story history [skip ci]"
+            git push
+          fi
+
+      - name: Upload run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tech-brief-review-${{ github.run_number }}
+          path: output/
+          if-no-files-found: warn
+          retention-days: 7
