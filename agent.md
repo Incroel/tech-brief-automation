@@ -25,6 +25,7 @@ Build and maintain a reliable, low-cost workflow that discovers one strong techn
 - Add tests for parsing, ranking, deduplication, and output generation when changing those features.
 - Keep workflow permissions least-privilege. Do not add automatic Facebook publishing without explicit owner approval and secure token handling.
 - Document free-tier limits and avoid promising that any third-party free tier is permanent.
+- Always update `log.md` with a concise entry whenever changes are made to the project.
 
 ## Definition of done
-A change is complete when code runs, tests pass, output is reviewable, errors are visible, secrets are not exposed, and documentation is updated.
+A change is complete when code runs, tests pass, output is reviewable, errors are visible, secrets are not exposed, `log.md` is updated, and documentation is updated.

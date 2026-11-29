@@ -1,6 +1,9 @@
+import io
 import json
+import os
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +12,9 @@ from src.techbrief import (
     Story,
     can_post_now,
     clean_text,
+    generate_ai_caption,
     is_duplicate_story,
+    load_dotenv,
     load_history,
     normalize_url,
     parse_ai_response,
@@ -172,7 +177,7 @@ class TechBriefTests(unittest.TestCase):
             (None, "rejected_by_ai", "Shopping deal"),
             ("NVIDIA unveiled its new GPU today with upgraded memory bandwidth.\n\n#NVIDIA #GPU", "approved", "Primary announcement"),
         ]
-        with patch("src.techbrief.generate_gemini_caption", side_effect=ai_results), \
+        with patch("src.techbrief.generate_ai_caption", side_effect=ai_results), \
              patch("src.techbrief.publish_to_facebook", return_value=(True, "123_999", "published")):
             evaluated, summary = select_and_publish(
                 stories=[s1, s2],
@@ -192,6 +197,66 @@ class TechBriefTests(unittest.TestCase):
         self.assertEqual(evaluated[1].post_status, "published")
         self.assertEqual(len(history["posts"]), 1)
         self.assertEqual(history["posts"][0]["post_id"], "123_999")
+
+    def test_load_dotenv_sets_missing_vars_without_overriding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text(
+                '# comment\nNEW_VAR="hello"\nEXISTING_VAR=from_file\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EXISTING_VAR": "from_shell"}, clear=False):
+                os.environ.pop("NEW_VAR", None)
+                load_dotenv(env_path)
+                self.assertEqual(os.environ.get("NEW_VAR"), "hello")
+                self.assertEqual(os.environ.get("EXISTING_VAR"), "from_shell")
+                os.environ.pop("NEW_VAR", None)
+
+    def test_generate_ai_caption_calls_openrouter_and_falls_back_on_error(self):
+        story = Story(
+            "OpenAI launches new tool",
+            "https://example.com/tool",
+            "TechCrunch",
+            "2026-11-29T10:00:00+00:00",
+            "OpenAI released a new developer tool today with lower latency.",
+            12,
+        )
+        captured_urls = []
+
+        def fake_urlopen(req, timeout=45):
+            captured_urls.append(req.full_url)
+            body = json.loads(req.data.decode("utf-8"))
+            if body["model"] == "bad/model:free":
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    503,
+                    "Busy",
+                    {},
+                    io.BytesIO(b'{"error": {"message": "Busy"}}'),
+                )
+            return _FakeHTTPResponse({
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "approved": True,
+                            "reason": "Primary tech announcement",
+                            "caption": "OpenAI released a new developer tool today with lower latency for production apps.\n\n#OpenAI #TechNews",
+                        })
+                    }
+                }]
+            })
+
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "or-key", "OPENROUTER_MODEL": "bad/model:free,openrouter/free"}, clear=False), \
+             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+            caption, status, reason = generate_ai_caption(story)
+
+        self.assertEqual(status, "approved")
+        self.assertEqual(reason, "Primary tech announcement")
+        self.assertIn("#OpenAI", caption)
+        self.assertEqual(captured_urls, [
+            "https://openrouter.ai/api/v1/chat/completions",
+            "https://openrouter.ai/api/v1/chat/completions",
+        ])
 
 
 if __name__ == "__main__":

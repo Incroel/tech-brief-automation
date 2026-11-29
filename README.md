@@ -1,12 +1,12 @@
 # The Tech Brief Automation
 
-A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page publisher for **The Tech Brief**. Every two hours, it collects technology stories, filters out already-posted URLs and similar headlines using `data/posted_history.json`, ranks candidates, runs an AI editorial quality gate via Gemini, and automatically publishes approved stories to your Facebook Page via the Meta Graph API.
+A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page publisher for **The Tech Brief**. Every two hours, it collects technology stories, filters out already-posted URLs and similar headlines using `data/posted_history.json`, ranks candidates, runs an AI editorial quality gate via OpenRouter, and automatically publishes approved stories to your Facebook Page via the Meta Graph API.
 
 ## Features
 
 - **Fully automated pipeline:** Scheduled GitHub Actions run every two hours (`cron: "0 */2 * * *"`), plus manual runs.
 - **Cross-run deduplication:** Tracks posted URLs (with tracking query parameters stripped) and similar headlines in `data/posted_history.json` for 14 days so stories are never reposted.
-- **AI quality gate & caption drafting:** Uses Gemini (`responseMimeType: "application/json"`) to reject unverified rumors, deals/affiliate posts, and vague stubs, while drafting a neutral 40-60 word Facebook link-post caption for approved stories.
+- **AI quality gate & caption drafting:** Uses OpenRouter (`openrouter/free` by default) to reject unverified rumors, deals/affiliate posts, and vague stubs, while drafting a neutral 40-60 word Facebook link-post caption for approved stories.
 - **Safety guardrails:** Respects `MIN_POST_SCORE`, `MIN_HOURS_BETWEEN_POSTS` cooldown, `MAX_POSTS_PER_RUN`, and **never** auto-posts fallback templates if AI is unavailable or rejects a story.
 - **Audit trail:** Saves `news_candidates.md`, `news_candidates.json`, and `feed_status.json` as downloadable GitHub Actions artifacts on every run.
 - **Editable sources:** Manage RSS/Atom feeds in `feeds.txt`.
@@ -16,12 +16,12 @@ A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page
 1. Upload/commit all files in this folder to your repository (keep `.github/workflows/` and `data/posted_history.json`).
 2. In GitHub, open **Settings → Secrets and variables → Actions**.
 3. Under **Secrets**, add:
-   - `GEMINI_API_KEY` — Google AI Studio API key
+   - `OPENROUTER_API_KEY` — OpenRouter API key
    - `FB_PAGE_ID` — Numeric ID of your Facebook Page
    - `FB_PAGE_ACCESS_TOKEN` — Meta System User or never-expiring Page Access Token with `pages_manage_posts`, `pages_read_engagement`, and `pages_show_list`
 4. *(Optional)* Under **Variables**, override defaults without editing code:
    - `AUTO_POST` — defaults to `true` in GitHub Actions (`false` pauses posting while still generating reports)
-   - `GEMINI_MODEL` — defaults to `gemini-2.5-flash`
+   - `OPENROUTER_MODEL` — defaults to `openrouter/free` (supports comma-separated fallback IDs)
    - `MIN_POST_SCORE` — defaults to `6`
    - `MIN_HOURS_BETWEEN_POSTS` — defaults to `4`
    - `MAX_POSTS_PER_RUN` — defaults to `1`

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User Data Deletion | The Tech Brief Automation</title>
+  <meta name="description" content="User Data Deletion Instructions for Tech Brief Automation.">
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --border: #232e42;
+      --text: #e6edf7;
+      --muted: #9aa8be;
+      --accent: #4ea1ff;
+      --accent-soft: rgba(78, 161, 255, 0.12);
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f8fb;
+        --surface: #ffffff;
+        --border: #dde4ef;
+        --text: #111827;
+        --muted: #4b5563;
+        --accent: #1d4ed8;
+        --accent-soft: rgba(29, 78, 216, 0.08);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      margin-bottom: 28px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 30px;
+      line-height: 1.2;
+    }
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    nav a {
+      text-decoration: none;
+      color: var(--text);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    nav a.active, nav a:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 18px;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: 19px;
+    }
+    p { margin: 0 0 12px; }
+    p:last-child { margin-bottom: 0; }
+    ol, ul {
+      margin: 8px 0 0;
+      padding-left: 20px;
+    }
+    li { margin-bottom: 8px; }
+    a { color: var(--accent); }
+    footer {
+      margin-top: 32px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="badge">User Rights</div>
+      <h1>User Data Deletion Instructions</h1>
+      <p class="subtitle">Effective Date: November 29, 2026 &middot; App: Tech Brief Automation</p>
+      <nav aria-label="Primary">
+        <a href="./index.html">Overview</a>
+        <a href="./privacy.html">Privacy Policy</a>
+        <a href="./data-deletion.html" class="active">Data Deletion</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="card">
+        <h2>Data Collection Status</h2>
+        <p>
+          <strong>Tech Brief Automation</strong> is an internal publishing automation for
+          <strong>The Tech Brief</strong> Facebook Page. It does not offer external user login and
+          does not collect, store, or retain personal data from Facebook users.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>How to Revoke App Access on Facebook</h2>
+        <p>If you are an administrator who granted permissions to the App and want to remove access:</p>
+        <ol>
+          <li>Open your Facebook account and go to <strong>Settings &amp; privacy &rarr; Settings</strong>.</li>
+          <li>Navigate to <strong>Security and login &rarr; Business Integrations</strong> (or <strong>Apps and Websites</strong>).</li>
+          <li>Find <strong>Tech Brief Automation</strong> and click <strong>Remove</strong> to revoke all granted permissions.</li>
+          <li>If connected via Meta Business Portfolio, open <strong>Business Settings &rarr; System users</strong> and revoke the associated token or asset assignment.</li>
+        </ol>
+      </section>
+
+      <section class="card">
+        <h2>Request Confirmation or Removal</h2>
+        <p>
+          If you would like written confirmation that no personal data is held or wish to request
+          removal of any Page operational record, contact us via:
+        </p>
+        <ul>
+          <li>Messaging <strong>The Tech Brief</strong> Facebook Page directly.</li>
+          <li>Opening a request in the <a href="https://github.com/Incroel/tech-brief-automation/issues" target="_blank" rel="noopener">GitHub repository</a>.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer>
+      &copy; 2026 The Tech Brief. <a href="./privacy.html">Privacy Policy</a>
+    </footer>
+  </div>
+</body>
+</html>
