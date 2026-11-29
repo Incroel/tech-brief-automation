@@ -1,0 +1,17 @@
+
+name: Tech Brief Automation Test
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */2 * * *"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check automation
+        run: |
+          echo "The Tech Brief automation is running!"
+          echo "Date: $(date -u)"
