@@ -1,0 +1,8 @@
+https://feeds.arstechnica.com/arstechnica/index
+https://www.theverge.com/rss/index.xml
+https://techcrunch.com/feed/
+https://www.wired.com/feed/rss
+https://www.bleepingcomputer.com/feed/
+https://blog.google/technology/ai/rss/
+https://blogs.nvidia.com/feed/
+https://openai.com/news/rss.xml
