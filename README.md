@@ -4,7 +4,7 @@ A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page
 
 ## Features
 
-- **Fully automated pipeline:** Scheduled GitHub Actions run every two hours (`cron: "0 */2 * * *"`), plus manual runs.
+- **Fully automated pipeline:** Scheduled GitHub Actions run every two hours (`cron: "0 */2 * * *"`) as a visible 4-stage flow — **Validate & test → Collect, AI gate & publish → Persist history → Final report** — where each stage has its own job page and summary (feed status, AI decisions, posts published), plus manual runs with an optional `auto_post` override input.
 - **Cross-run deduplication:** Tracks posted URLs (with tracking query parameters stripped) and similar headlines in `data/posted_history.json` for 14 days so stories are never reposted.
 - **AI quality gate & caption drafting:** Uses OpenRouter (`openrouter/free` by default) to reject unverified rumors, deals/affiliate posts, and vague stubs, while drafting a neutral 40-60 word Facebook link-post caption for approved stories.
 - **Safety guardrails:** Respects `MIN_POST_SCORE`, `MIN_HOURS_BETWEEN_POSTS` cooldown, `MAX_POSTS_PER_RUN`, and **never** auto-posts fallback templates if AI is unavailable or rejects a story.
@@ -25,7 +25,7 @@ A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page
    - `MIN_POST_SCORE` — defaults to `6`
    - `MIN_HOURS_BETWEEN_POSTS` — defaults to `4`
    - `MAX_POSTS_PER_RUN` — defaults to `1`
-5. Open **Actions → The Tech Brief - Collect & Auto-Publish → Run workflow** to trigger your first run.
+5. Open **Actions → The Tech Brief - Collect & Auto-Publish → Run workflow** to trigger your first run. Manual runs accept an **auto_post** input (`default` = use the variable/workflow default, `true`, or `false` for a dry run).
 
 > **Note on Meta App Mode:** While your Meta app is in **Development Mode**, posts published via the API are visible only to app/Page admins. Switch your Meta app to **Live Mode** (after completing any required Meta App Review / verification) when you are ready for public followers to see automated posts.
 
@@ -48,7 +48,7 @@ python -m unittest discover -s tests -v
 ## Project structure
 
 ```text
-.github/workflows/        Scheduled collector/publisher and CI tests
+.github/workflows/        4-stage scheduled collector/publisher pipeline and CI tests
 data/posted_history.json  Cross-run deduplication & cooldown history (updated by CI)
 src/techbrief.py          RSS collection, scoring, AI gate, Graph API publisher
 tests/                    Unit tests
