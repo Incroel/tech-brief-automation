@@ -4,7 +4,7 @@ A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page
 
 ## Features
 
-- **Fully automated pipeline:** Scheduled GitHub Actions run every two hours (`cron: "0 */2 * * *"`) as a visible 4-stage flow — **Validate & test → Collect, AI gate & publish → Persist history → Final report** — where each stage has its own job page and summary (feed status, AI decisions, posts published), plus manual runs with an optional `auto_post` override input.
+- **Fully automated pipeline:** Scheduled GitHub Actions run every two hours (`cron: "17 */2 * * *"` — minute offset from the congested top-of-hour slot; GitHub may still delay/drop individual scheduled triggers under load) as a visible 4-stage flow — **Validate & test → Collect, AI gate & publish → Persist history → Final report** — where each stage has its own job page and summary (feed status, AI decisions, posts published), plus manual runs with an optional `auto_post` override input.
 - **Cross-run deduplication:** Tracks posted URLs (with tracking query parameters stripped) and similar headlines in `data/posted_history.json` for 14 days so stories are never reposted.
 - **AI quality gate & caption drafting:** Uses OpenRouter (`openrouter/free` by default) to reject unverified rumors, deals/affiliate posts, and vague stubs, while drafting a neutral 40-60 word Facebook link-post caption for approved stories.
 - **Safety guardrails:** Respects `MIN_POST_SCORE`, `MIN_HOURS_BETWEEN_POSTS` cooldown, `MAX_POSTS_PER_RUN`, and **never** auto-posts fallback templates if AI is unavailable or rejects a story.

@@ -15,7 +15,10 @@ on:
           - "true"
           - "false"
   schedule:
-    - cron: "0 */2 * * *"
+    # Minute 17 (not 0): top-of-hour slots are the most congested and GitHub
+    # drops/delays scheduled triggers under load — observed runs landing only
+    # every ~10-18h with "0 */2". Offsetting the minute improves delivery.
+    - cron: "17 */2 * * *"
 
 # Least privilege by default: every job is read-only unless it opts in below.
 permissions:
