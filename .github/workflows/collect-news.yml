@@ -145,6 +145,7 @@ jobs:
       OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+      FB_POST_MODE: ${{ vars.FB_POST_MODE || 'photo' }}
       AUTO_POST: ${{ needs.validate.outputs.auto_post }}
       MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '6' }}
       MIN_HOURS_BETWEEN_POSTS: ${{ vars.MIN_HOURS_BETWEEN_POSTS || '4' }}
@@ -433,7 +434,7 @@ jobs:
           if report.exists():
               data = json.loads(report.read_text(encoding="utf-8"))
               stories = data.get("stories") or []
-              published = [s for s in stories if s.get("post_status") == "published"]
+              published = [s for s in stories if str(s.get("post_status") or "").startswith("published")]
               if published:
                   lines += ["### Published this run", ""]
                   for story in published:

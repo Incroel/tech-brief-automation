@@ -12,6 +12,10 @@ from src.techbrief import (
     Story,
     can_post_now,
     clean_text,
+    download_image,
+    encode_multipart,
+    ensure_hashtags,
+    fetch_og_image,
     generate_ai_caption,
     is_duplicate_story,
     load_dotenv,
@@ -31,8 +35,38 @@ class _FakeHTTPResponse:
     def __init__(self, payload: dict):
         self._raw = json.dumps(payload).encode("utf-8")
 
-    def read(self) -> bytes:
+    def read(self, n=-1) -> bytes:
         return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeHeaders:
+    def __init__(self, content_type=""):
+        self._content_type = content_type
+
+    def get_content_type(self):
+        return self._content_type
+
+
+class _FakeBytesResponse:
+    def __init__(self, data: bytes, content_type=""):
+        self._data = data
+        self._pos = 0
+        self.headers = _FakeHeaders(content_type)
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            chunk = self._data[self._pos:]
+            self._pos = len(self._data)
+            return chunk
+        chunk = self._data[self._pos:self._pos + n]
+        self._pos += len(chunk)
+        return chunk
 
     def __enter__(self):
         return self
@@ -155,18 +189,109 @@ class TechBriefTests(unittest.TestCase):
 
         def fake_urlopen(req, timeout=30):
             captured_requests.append(req)
-            if req.get_method() == "GET":
+            if "fields=access_token" in req.full_url:
                 return _FakeHTTPResponse({"access_token": "page-token-xyz", "id": "123"})
+            if req.get_method() == "GET":
+                # og:image probe of the article page: no meta tags -> no image.
+                return _FakeHTTPResponse({"id": "123"})
             return _FakeHTTPResponse({"id": "123_456"})
 
-        with patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
-            ok, post_id, status = publish_to_facebook(approved, "123", "system-token")
+        with patch.dict(os.environ, {"FB_POST_MODE": "photo"}):
+            with patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+                ok, post_id, status = publish_to_facebook(approved, "123", "system-token")
 
         self.assertTrue(ok)
         self.assertEqual(post_id, "123_456")
-        self.assertEqual(status, "published")
-        self.assertEqual(captured_requests[1].get_header("Authorization"), "Bearer page-token-xyz")
-        self.assertNotIn("token", captured_requests[1].full_url.lower())
+        # No usable image anywhere -> falls back to the link post.
+        self.assertEqual(status, "published_link")
+        post_requests = [r for r in captured_requests if r.get_method() == "POST"]
+        self.assertEqual(len(post_requests), 1)
+        self.assertTrue(post_requests[0].full_url.endswith("/feed"))
+        self.assertEqual(post_requests[0].get_header("Authorization"), "Bearer page-token-xyz")
+        self.assertNotIn("token", post_requests[0].full_url.lower())
+
+    def test_publish_to_facebook_photo_uploads_image_with_hashtags_and_credit(self):
+        story = Story("Title", "https://a.example/story", "TechCrunch", "2026-11-29T10:00:00+00:00", "Sum", 10, ai_caption="A valid caption about the launch today.", ai_status="approved")
+        captured_requests = []
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if "fields=access_token" in req.full_url:
+                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
+            return _FakeHTTPResponse({"id": "123_photo"})
+
+        with patch.dict(os.environ, {"FB_POST_MODE": "photo"}):
+            with patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+                ok, post_id, status = publish_to_facebook(
+                    story, "123", "system-token",
+                    image_bytes=b"\xff\xd8\xff\xe0fakejpegdata", image_content_type="image/jpeg",
+                )
+
+        self.assertTrue(ok)
+        self.assertEqual(post_id, "123_photo")
+        self.assertEqual(status, "published_photo")
+        post_request = captured_requests[-1]
+        self.assertTrue(post_request.full_url.endswith("/photos"))
+        self.assertIn("multipart/form-data", post_request.get_header("Content-type"))
+        body = post_request.data
+        self.assertIn(b'name="source"; filename="image.jpg"', body)
+        self.assertIn(b"fakejpegdata", body)
+        self.assertIn(b"#TechNews #Technology", body)
+        self.assertIn(b"Image credit: TechCrunch", body)
+        self.assertEqual(post_request.get_header("Authorization"), "Bearer page-token-xyz")
+        self.assertNotIn("token", post_request.full_url.lower())
+
+    def test_publish_falls_back_to_link_when_no_image_available(self):
+        story = Story("Title", "https://a.example/story", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10, ai_caption="Valid caption for Facebook.\n\n#AI", ai_status="approved")
+        captured_requests = []
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if "fields=access_token" in req.full_url:
+                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
+            return _FakeHTTPResponse({"id": "123_999"})
+
+        with patch.dict(os.environ, {"FB_POST_MODE": "photo"}), \
+             patch("src.techbrief.story_image_bytes", return_value=(None, None)), \
+             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+            ok, post_id, status = publish_to_facebook(story, "123", "system-token")
+
+        self.assertTrue(ok)
+        self.assertEqual(status, "published_link")
+        post_request = captured_requests[-1]
+        self.assertTrue(post_request.full_url.endswith("/feed"))
+
+    def test_fetch_og_image_resolves_relative_url(self):
+        html_bytes = b'<html><head><meta property="og:image" content="/img/story.jpg"></head></html>'
+
+        def fake_urlopen(req, timeout=20):
+            return _FakeBytesResponse(html_bytes, "text/html")
+
+        with patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertEqual(
+                fetch_og_image("https://example.com/news/story"),
+                "https://example.com/img/story.jpg",
+            )
+
+    def test_download_image_validates_type_and_uses_magic_bytes(self):
+        jpeg = b"\xff\xd8\xff\xe0data"
+        with patch("src.techbrief.urllib.request.urlopen", return_value=_FakeBytesResponse(jpeg, "application/octet-stream")):
+            data, content_type = download_image("https://img.example/x")
+        self.assertEqual(data, jpeg)
+        self.assertEqual(content_type, "image/jpeg")
+
+        with patch("src.techbrief.urllib.request.urlopen", return_value=_FakeBytesResponse(b"<html>nope</html>", "text/html")):
+            self.assertEqual(download_image("https://img.example/x"), (None, None))
+
+    def test_ensure_hashtags_and_encode_multipart(self):
+        self.assertTrue(ensure_hashtags("Hello world").endswith("#TechNews #Technology"))
+        self.assertEqual(ensure_hashtags("Hello #AI"), "Hello #AI")
+
+        body, content_type = encode_multipart("cap", b"\xff\xd8\xffx", "image/jpeg")
+        self.assertIn(b"------TechBrief", body)
+        self.assertIn(b'name="source"; filename="image.jpg"', body)
+        self.assertTrue(body.rstrip().endswith(b"--"))
+        self.assertIn("boundary=", content_type)
 
     def test_select_and_publish_skips_rejected_and_publishes_next(self):
         s1 = Story("Deal: 50% off laptop", "https://a.example/deal", "Src", "2026-11-29T11:00:00+00:00", "Buy now", 15)

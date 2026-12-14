@@ -7,7 +7,7 @@ A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page
 - **Fully automated pipeline:** Scheduled GitHub Actions run every two hours (`cron: "17 */2 * * *"` — minute offset from the congested top-of-hour slot; GitHub may still delay/drop individual scheduled triggers under load) as a visible 4-stage flow — **Validate & test → Collect, AI gate & publish → Persist history → Final report** — where each stage has its own job page and summary (feed status, AI decisions, posts published), plus manual runs with an optional `auto_post` override input.
 - **Reliable triggering:** GitHub's scheduler drops/delays triggers under load, so posting does not depend on it alone — the in-repo GitHub schedule (`17 */2`) is backed up by a Cloudflare Worker cron (`cloudflare/techbrief-dispatch`) that dispatches the workflow every two hours whenever no recent run exists. See `cloudflare/techbrief-dispatch/README.md`.
 - **Cross-run deduplication:** Tracks posted URLs (with tracking query parameters stripped) and similar headlines in `data/posted_history.json` for 14 days so stories are never reposted.
-- **AI quality gate & caption drafting:** Uses OpenRouter (`openrouter/free` by default) to reject unverified rumors, deals/affiliate posts, and vague stubs, while drafting a neutral 40-60 word Facebook link-post caption for approved stories.
+- **AI quality gate & caption drafting:** Uses OpenRouter (`openrouter/free` by default) to reject unverified rumors, deals/affiliate posts, and vague stubs, while drafting a neutral 40-60 word caption for approved stories. Approved stories are published as **photo posts** — the story image (feed image, else the article's `og:image`) is downloaded and uploaded with the caption, hashtags, and an image credit, with **no outbound link** in the post; if no usable image exists or the upload fails, it falls back to the previous link-share post.
 - **Safety guardrails:** Respects `MIN_POST_SCORE`, `MIN_HOURS_BETWEEN_POSTS` cooldown, `MAX_POSTS_PER_RUN`, and **never** auto-posts fallback templates if AI is unavailable or rejects a story.
 - **Audit trail:** Saves `news_candidates.md`, `news_candidates.json`, and `feed_status.json` as downloadable GitHub Actions artifacts on every run.
 - **Editable sources:** Manage RSS/Atom feeds in `feeds.txt`.
@@ -23,6 +23,7 @@ A \$0-first, GitHub Actions-based automated RSS news collector and Facebook Page
 4. *(Optional)* Under **Variables**, override defaults without editing code:
    - `AUTO_POST` — defaults to `true` in GitHub Actions (`false` pauses posting while still generating reports)
    - `OPENROUTER_MODEL` — defaults to `openrouter/free` (supports comma-separated fallback IDs)
+   - `FB_POST_MODE` — `photo` (default: download + upload the story image) or `link` (previous link-share posts)
    - `MIN_POST_SCORE` — defaults to `6`
    - `MIN_HOURS_BETWEEN_POSTS` — defaults to `4`
    - `MAX_POSTS_PER_RUN` — defaults to `1`

@@ -9,6 +9,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +24,9 @@ DEFAULT_GRAPH_VERSION = "v21.0"
 DEFAULT_OPENROUTER_MODELS = (
     "openrouter/free",
 )
+IMAGE_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_HTML_BYTES = 512 * 1024
 TRACKING_QUERY_PARAMS = {
     "fbclid",
     "gclid",
@@ -466,6 +470,177 @@ def fallback_caption(story: Story) -> str:
     )
 
 
+def _sniff_image_content_type(data: bytes, header_type: str) -> str | None:
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:6] in {b"GIF87a", b"GIF89a"}:
+        return "image/gif"
+    header_type = (header_type or "").split(";", 1)[0].strip().lower()
+    return header_type if header_type in IMAGE_EXTENSIONS else None
+
+
+def _response_content_type(response: Any) -> str:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return ""
+    get_content_type = getattr(headers, "get_content_type", None)
+    if callable(get_content_type):
+        try:
+            return str(get_content_type() or "")
+        except Exception:
+            pass
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        try:
+            return str(getter("Content-Type", "") or "")
+        except Exception:
+            pass
+    return ""
+
+
+def download_image(url: str, timeout: int = 30) -> tuple[bytes | None, str | None]:
+    """Download an image with a size cap; return (bytes, content_type) or (None, None)."""
+    if not url:
+        return None, None
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "TheTechBriefBot/1.0"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            header_type = _response_content_type(response)
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = response.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_IMAGE_BYTES:
+                    return None, None
+                chunks.append(chunk)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None, None
+    data = b"".join(chunks)
+    content_type = _sniff_image_content_type(data, header_type)
+    if not content_type:
+        return None, None
+    return data, content_type
+
+
+def fetch_og_image(article_url: str, timeout: int = 20) -> str | None:
+    """Best-effort og:image / twitter:image extraction from the article page."""
+    if not article_url:
+        return None
+    request = urllib.request.Request(
+        article_url, headers={"User-Agent": "TheTechBriefBot/1.0"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(MAX_HTML_BYTES)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None
+    text = raw.decode("utf-8", errors="ignore")
+    patterns = [
+        r'<meta[^>]+property=["\']og:image["\'][^>]*>',
+        r'<meta[^>]+name=["\']twitter:image["\'][^>]*>',
+    ]
+    for pattern in patterns:
+        tag_match = re.search(pattern, text, flags=re.IGNORECASE)
+        if not tag_match:
+            continue
+        content_match = re.search(
+            r'content=["\']([^"\']+)["\']', tag_match.group(0), flags=re.IGNORECASE
+        )
+        if not content_match:
+            continue
+        candidate = html.unescape(content_match.group(1).strip())
+        resolved = urllib.parse.urljoin(article_url, candidate)
+        if urllib.parse.urlsplit(resolved).scheme in {"http", "https"}:
+            return resolved
+    return None
+
+
+def story_image_bytes(story: Story) -> tuple[bytes | None, str | None]:
+    """Feed image first, then the article's og:image. Records the og URL used on the story."""
+    if story.image_url:
+        data, content_type = download_image(story.image_url)
+        if data:
+            return data, content_type
+    og_url = fetch_og_image(story.link)
+    if og_url and og_url != story.image_url:
+        data, content_type = download_image(og_url)
+        if data:
+            story.image_url = og_url
+            return data, content_type
+    return None, None
+
+
+def ensure_hashtags(caption: str) -> str:
+    if "#" in caption:
+        return caption
+    return caption.rstrip() + "\n\n#TechNews #Technology"
+
+
+def photo_caption(story: Story) -> str:
+    caption = ensure_hashtags(story.ai_caption or "")
+    if story.source and "Image credit:" not in caption:
+        caption += f"\n\nImage credit: {story.source}"
+    return caption
+
+
+def encode_multipart(message: str, data: bytes, content_type: str) -> tuple[bytes, str]:
+    boundary = f"----TechBrief{uuid.uuid4().hex}"
+    filename = f"image{IMAGE_EXTENSIONS[content_type]}"
+    parts: list[bytes] = [
+        f"--{boundary}\r\n".encode("utf-8"),
+        b'Content-Disposition: form-data; name="message"\r\n\r\n',
+        message.encode("utf-8"),
+        b"\r\n",
+        f"--{boundary}\r\n".encode("utf-8"),
+        f'Content-Disposition: form-data; name="source"; filename="{filename}"\r\n'.encode("utf-8"),
+        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
+        data,
+        b"\r\n",
+        f"--{boundary}--\r\n".encode("utf-8"),
+    ]
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def _fb_post(
+    endpoint: str, body: bytes, content_type: str, token: str
+) -> tuple[bool, str | None, str]:
+    request = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Content-Type": content_type,
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        post_id = str(data.get("id", "")).strip() or None
+        return True, post_id, "ok"
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            err_body = json.loads(exc.read().decode("utf-8"))
+            detail = str(err_body.get("error", {}).get("message", ""))[:200]
+        except Exception:
+            detail = str(exc.reason)[:200]
+        try:
+            exc.close()
+        except Exception:
+            pass
+        return False, None, f"fb_http_{exc.code}: {detail}"
+    except (urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
+        return False, None, f"fb_error: {str(exc)[:200]}"
+
+
 def resolve_page_token(page_id: str, token: str, graph_version: str) -> str:
     endpoint = (
         f"https://graph.facebook.com/{urllib.parse.quote(graph_version, safe='')}/"
@@ -491,43 +666,52 @@ def publish_to_facebook(
     page_id: str,
     access_token: str,
     graph_version: str = DEFAULT_GRAPH_VERSION,
+    image_bytes: bytes | None = None,
+    image_content_type: str | None = None,
 ) -> tuple[bool, str | None, str]:
+    """Publish an approved story.
+
+    Default mode ("photo", FB_POST_MODE=photo): download the story image and
+    upload it to POST /{page}/photos with the caption (hashtags + image
+    credit) — no outbound link in the post. Falls back to the previous
+    link-share post (POST /{page}/feed) when no usable image exists or the
+    photo upload fails, so a story is never lost over an image problem.
+    FB_POST_MODE=link restores link-only posting.
+    """
     if not story.ai_caption or story.ai_status != "approved":
         return False, None, "skipped_unapproved_caption"
 
     effective_token = resolve_page_token(page_id, access_token, graph_version)
-    endpoint = (
+    base = (
         f"https://graph.facebook.com/{urllib.parse.quote(graph_version, safe='')}/"
-        f"{urllib.parse.quote(page_id, safe='')}/feed"
+        f"{urllib.parse.quote(page_id, safe='')}"
     )
+
+    mode = (os.getenv("FB_POST_MODE", "photo") or "photo").strip().lower()
+    if mode == "photo":
+        if image_bytes is None:
+            image_bytes, image_content_type = story_image_bytes(story)
+        if image_bytes and image_content_type in IMAGE_EXTENSIONS:
+            body, multipart_type = encode_multipart(
+                photo_caption(story), image_bytes, image_content_type
+            )
+            ok, post_id, _status = _fb_post(
+                f"{base}/photos", body, multipart_type, effective_token
+            )
+            if ok:
+                return True, post_id, "published_photo"
+            # Fall through to the link post below.
+
     body = urllib.parse.urlencode({
-        "message": story.ai_caption,
+        "message": ensure_hashtags(story.ai_caption),
         "link": story.link,
     }).encode("utf-8")
-    request = urllib.request.Request(
-        endpoint,
-        data=body,
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Authorization": f"Bearer {effective_token}",
-        },
-        method="POST",
+    ok, post_id, status = _fb_post(
+        f"{base}/feed", body, "application/x-www-form-urlencoded", effective_token
     )
-    try:
-        with urllib.request.urlopen(request, timeout=45) as response:
-            data = json.loads(response.read().decode("utf-8"))
-        post_id = str(data.get("id", "")).strip() or None
-        return True, post_id, "published"
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            err_body = json.loads(exc.read().decode("utf-8"))
-            detail = str(err_body.get("error", {}).get("message", ""))[:200]
-        except Exception:
-            detail = str(exc.reason)[:200]
-        return False, None, f"fb_http_{exc.code}: {detail}"
-    except (urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
-        return False, None, f"fb_error: {str(exc)[:200]}"
+    if ok:
+        return True, post_id, "published_link"
+    return False, None, status
 
 
 def select_and_publish(
