@@ -42,7 +42,7 @@ GitHub Actions schedule / manual trigger
 ```
 
 ## Components
-- **GitHub Actions:** Ubuntu runner, 2-hour schedule, manual dispatch (optional `auto_post` input override). The workflow is a 4-job pipeline (see below); only the persist job has `contents: write`, to commit `data/posted_history.json`. Intermediate state passes between jobs as the `pipeline-state-<run>` artifact; the final `tech-brief-review-<run>` artifact (7-day retention) is uploaded by the report job. Every stage writes a `$GITHUB_STEP_SUMMARY` page.
+- **GitHub Actions:** Ubuntu runner, 2-hour schedule (`17 */2`, minute-offset — GitHub drops/delays top-of-hour scheduled triggers under load), manual dispatch (optional `auto_post` input override). Scheduling is additionally backed by the Cloudflare Cron Worker in `cloudflare/techbrief-dispatch/`, which calls `workflow_dispatch` every two hours when no recent run exists, so posting never depends on GitHub's scheduler alone. The workflow is a 4-job pipeline (see below); only the persist job has `contents: write`, to commit `data/posted_history.json`. Intermediate state passes between jobs as the `pipeline-state-<run>` artifact; the final `tech-brief-review-<run>` artifact (7-day retention) is uploaded by the report job. Every stage writes a `$GITHUB_STEP_SUMMARY` page.
 - **feeds.txt:** Editable RSS/Atom endpoints.
 - **data/posted_history.json:** Rolling 14-day history of posted URLs, normalized titles, timestamps, and post IDs for cross-run deduplication and cooldown enforcement.
 - **src/techbrief.py:** Feed parsing, URL normalization, fuzzy title deduplication, keyword/recency scoring, structured OpenRouter JSON evaluation, Meta Graph API link posting, and report generation.

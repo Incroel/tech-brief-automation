@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "techbrief-dispatch",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": true,
+  "triggers": {
+    "crons": ["19 */2 * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
+  },
+  "vars": {
+    "GH_REPO": "Incroel/tech-brief-automation",
+    "GH_WORKFLOW": "collect-news.yml",
+    "GH_REF": "main"
+  }
+}

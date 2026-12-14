@@ -3,3 +3,5 @@
 __pycache__/
 *.py[cod]
 output/
+.wrangler/
+cloudflare/techbrief-dispatch/node_modules/
