@@ -1,0 +1,201 @@
+name: The Tech Brief - Discover & Publish Pending
+
+run-name: "Discover · ${{ github.event_name }} · run #${{ github.run_number }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: "Comma-separated feed URLs reported changed by the Cloudflare detector (empty = all due sources)"
+        required: false
+        default: ""
+        type: string
+      auto_post:
+        description: "Auto-post approved stories to Facebook"
+        required: true
+        default: "default"
+        type: choice
+        options:
+          - default
+          - "true"
+          - "false"
+      publish_regular:
+        description: "Also evaluate the best regular pending candidate (subject to regular cooldown)"
+        required: false
+        default: false
+        type: boolean
+  # Primary trigger is the Cloudflare Worker (free, every minute) dispatching
+  # this workflow when monitored sources change — GitHub's own scheduler is
+  # best-effort and, on a PRIVATE repo, */5 would bill ~8,640 minutes/month
+  # against a ~2,000 free-minute quota. On a PUBLIC repo you may enable:
+  # schedule:
+  #   - cron: "3-58/5 * * *"  # offset from top-of-hour congestion
+
+permissions:
+  contents: read
+
+# Shared with collect-news.yml so discovery/publishing never overlap.
+concurrency:
+  group: tech-brief-collector
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  INCREMENTAL_POLLING: "true"
+  POLL_STATE_FILE: data/poll_state.json
+  PENDING_FILE: data/pending_candidates.json
+
+jobs:
+  discovery:
+    name: "1 · Discover (incremental)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      breaking_count: ${{ steps.run.outputs.breaking_count }}
+      pending_count: ${{ steps.run.outputs.pending_count }}
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+
+      - name: "Set up Python 3.12"
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "Restore polling/pending state (actions/cache)"
+        id: statecache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/poll_state.json
+            data/pending_candidates.json
+          key: poll-state-${{ github.run_id }}-disc
+          restore-keys: |
+            poll-state-
+
+      - name: "Install dependencies"
+        run: python -m pip install -r requirements.txt
+
+      - name: "Incremental discovery (conditional fetch, no AI, no posting)"
+        id: run
+        env:
+          DISCOVERY_ONLY: "true"
+          AUTO_POST: "false"
+          SOURCE_FILTER: ${{ inputs.sources }}
+        run: python -m src.techbrief
+
+      - name: "Save polling/pending state to cache"
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/poll_state.json
+            data/pending_candidates.json
+          key: ${{ steps.statecache.outputs.cache-primary-key }}
+
+      - name: "Upload state artifact for publish job"
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: pending-state
+          path: |
+            data/poll_state.json
+            data/pending_candidates.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: "Discovery summary"
+        if: always()
+        run: |
+          {
+            echo "## Discovery"
+            echo ""
+            echo "- Breaking candidates: **${{ steps.run.outputs.breaking_count }}**"
+            echo "- Pending candidates: **${{ steps.run.outputs.pending_count }}**"
+            echo "- Incremental polling: conditional (ETag/Last-Modified), adaptive intervals"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: "2 · Publish pending (breaking / regular)"
+    needs: discovery
+    if: ${{ needs.discovery.outputs.breaking_count != '0' || inputs.publish_regular == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+      FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+      FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+      FB_POST_MODE: ${{ vars.FB_POST_MODE || 'photo' }}
+      AUTO_POST: ${{ inputs.auto_post == 'false' && 'false' || 'true' }}
+      MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '22' }}
+      MIN_HOURS_BETWEEN_POSTS: ${{ vars.MIN_HOURS_BETWEEN_POSTS || '4' }}
+      MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '1' }}
+      MAX_AI_CANDIDATES: ${{ vars.MAX_AI_CANDIDATES || '5' }}
+      BREAKING_MIN_SCORE: ${{ vars.BREAKING_MIN_SCORE || '28' }}
+      BREAKING_MAX_AGE_HOURS: ${{ vars.BREAKING_MAX_AGE_HOURS || '3' }}
+      BREAKING_COOLDOWN_MINUTES: ${{ vars.BREAKING_COOLDOWN_MINUTES || '30' }}
+      BREAKING_MIN_INDEPENDENT_SOURCES: ${{ vars.BREAKING_MIN_INDEPENDENT_SOURCES || '2' }}
+      CATEGORY_DIVERSITY_WINDOW_POSTS: ${{ vars.CATEGORY_DIVERSITY_WINDOW_POSTS || '12' }}
+      CATEGORY_DIVERSITY_MAX_SHARE: ${{ vars.CATEGORY_DIVERSITY_MAX_SHARE || '0.5' }}
+      CATEGORY_DIVERSITY_PENALTY: ${{ vars.CATEGORY_DIVERSITY_PENALTY || '12' }}
+      HF_MIN_DOWNLOADS: ${{ vars.HF_MIN_DOWNLOADS || '100' }}
+      HF_MIN_LIKES: ${{ vars.HF_MIN_LIKES || '15' }}
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+
+      - name: "Set up Python 3.12"
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "Download pending/polling state from discovery"
+        uses: actions/download-artifact@v5
+        with:
+          name: pending-state
+          path: data
+
+      - name: "Install dependencies"
+        run: python -m pip install -r requirements.txt
+
+      - name: "Publish from pending queue (AI gate still applies)"
+        run: python -m src.techbrief --publish-pending
+
+      - name: "Save updated state to cache"
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/poll_state.json
+            data/pending_candidates.json
+          key: poll-state-${{ github.run_id }}-pub
+
+      - name: "Persist history + pending state"
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f data/posted_history.json data/pending_candidates.json data/poll_state.json
+          if git diff --cached --quiet; then
+            echo "No state changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: update pending/history state [skip ci]"
+          git push
+
+      - name: "Publish summary"
+        if: always()
+        run: |
+          {
+            echo "## Publish pending"
+            echo ""
+            echo "- Breaking candidates at discovery: **${{ needs.discovery.outputs.breaking_count }}**"
+            echo "- See job log for per-candidate AI/post decisions."
+          } >> "$GITHUB_STEP_SUMMARY"

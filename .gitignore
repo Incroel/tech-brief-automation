@@ -3,5 +3,7 @@
 __pycache__/
 *.py[cod]
 output/
+data/poll_state.json
+data/pending_candidates.json
 .wrangler/
 cloudflare/techbrief-dispatch/node_modules/

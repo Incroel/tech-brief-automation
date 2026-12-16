@@ -14,11 +14,12 @@ on:
           - "default"
           - "true"
           - "false"
-  schedule:
-    # Minute 17 (not 0): top-of-hour slots are the most congested and GitHub
-    # drops/delays scheduled triggers under load — observed runs landing only
-    # every ~10-18h with "0 */2". Offsetting the minute improves delivery.
-    - cron: "17 */2 * * *"
+  # No schedule here anymore: near-real-time cadence is handled by
+  # discover.yml (triggered by the Cloudflare detector) to protect the
+  # private-repo Actions minutes quota. This full pipeline remains available
+  # for manual emergency runs via workflow_dispatch above.
+  # (Former schedule was "17 */2 * * *" — minute-offset because top-of-hour
+  # slots are dropped/delayed under load.)
 
 # Least privilege by default: every job is read-only unless it opts in below.
 permissions:
@@ -147,12 +148,21 @@ jobs:
       FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
       FB_POST_MODE: ${{ vars.FB_POST_MODE || 'photo' }}
       AUTO_POST: ${{ needs.validate.outputs.auto_post }}
-      MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '6' }}
+      MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '22' }}
       MIN_HOURS_BETWEEN_POSTS: ${{ vars.MIN_HOURS_BETWEEN_POSTS || '4' }}
       MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '1' }}
       MAX_AI_CANDIDATES: ${{ vars.MAX_AI_CANDIDATES || '5' }}
+      BREAKING_MIN_SCORE: ${{ vars.BREAKING_MIN_SCORE || '28' }}
+      BREAKING_MAX_AGE_HOURS: ${{ vars.BREAKING_MAX_AGE_HOURS || '3' }}
+      BREAKING_COOLDOWN_MINUTES: ${{ vars.BREAKING_COOLDOWN_MINUTES || '30' }}
+      BREAKING_MIN_INDEPENDENT_SOURCES: ${{ vars.BREAKING_MIN_INDEPENDENT_SOURCES || '2' }}
+      CATEGORY_DIVERSITY_WINDOW_POSTS: ${{ vars.CATEGORY_DIVERSITY_WINDOW_POSTS || '12' }}
+      CATEGORY_DIVERSITY_MAX_SHARE: ${{ vars.CATEGORY_DIVERSITY_MAX_SHARE || '0.5' }}
+      CATEGORY_DIVERSITY_PENALTY: ${{ vars.CATEGORY_DIVERSITY_PENALTY || '12' }}
+      HF_MIN_DOWNLOADS: ${{ vars.HF_MIN_DOWNLOADS || '100' }}
+      HF_MIN_LIKES: ${{ vars.HF_MIN_LIKES || '15' }}
       MAX_STORIES: "15"
-      LOOKBACK_HOURS: "72"
+      LOOKBACK_HOURS: "24"
     steps:
       - name: "Check out repository"
         uses: actions/checkout@v5
@@ -175,6 +185,10 @@ jobs:
           echo "MIN_HOURS_BETWEEN_POSTS = $MIN_HOURS_BETWEEN_POSTS"
           echo "MAX_POSTS_PER_RUN      = $MAX_POSTS_PER_RUN"
           echo "MAX_AI_CANDIDATES      = $MAX_AI_CANDIDATES"
+          echo "BREAKING_MIN_SCORE     = $BREAKING_MIN_SCORE"
+          echo "BREAKING_MAX_AGE_HOURS = $BREAKING_MAX_AGE_HOURS"
+          echo "BREAKING_COOLDOWN_MINUTES = $BREAKING_COOLDOWN_MINUTES"
+          echo "BREAKING_MIN_INDEPENDENT_SOURCES = $BREAKING_MIN_INDEPENDENT_SOURCES"
           echo "LOOKBACK_HOURS         = $LOOKBACK_HOURS"
           for name in OPENROUTER_API_KEY FB_PAGE_ID FB_PAGE_ACCESS_TOKEN; do
             if [ -n "${!name}" ]; then

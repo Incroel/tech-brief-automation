@@ -4,8 +4,11 @@
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
   "workers_dev": true,
+  "preview_urls": false,
   "triggers": {
-    "crons": ["19 */2 * * *"]
+    // Every minute: Tier-0 conditional header checks + due Tier-2 checks.
+    // Every 5 minutes: Hugging Face trending + OpenRouter catalog monitoring.
+    "crons": ["* * * * *", "*/5 * * * *"]
   },
   "observability": {
     "enabled": true,
@@ -16,7 +19,10 @@
   },
   "vars": {
     "GH_REPO": "Incroel/tech-brief-automation",
-    "GH_WORKFLOW": "collect-news.yml",
+    "GH_WORKFLOW": "discover.yml",
     "GH_REF": "main"
-  }
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "techbrief-state", "database_id": "c0c4787a-f2eb-4a14-9065-bfb51df0347c" }
+  ]
 }

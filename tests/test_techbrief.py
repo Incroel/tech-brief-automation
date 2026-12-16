@@ -8,15 +8,32 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from src.feeds import _collect_one_feed, _filter_hf_models, _filter_openrouter_models
+from src.metrics import build_metrics, percentile
+from src.pending import PendingStore, content_hash
+from src.state import (
+    is_due,
+    load_poll_state,
+    parse_retry_after,
+    poll_interval_minutes,
+    record_result,
+    save_poll_state,
+)
 from src.techbrief import (
+    HistoryIndex,
     Story,
+    apply_corroboration_bonuses,
     can_post_now,
+    classify_region,
+    classify_story,
     clean_text,
+    count_independent_sources,
     download_image,
     encode_multipart,
     ensure_hashtags,
     fetch_og_image,
     generate_ai_caption,
+    is_breaking_story,
     is_duplicate_story,
     load_dotenv,
     load_history,
@@ -123,6 +140,32 @@ class TechBriefTests(unittest.TestCase):
         self.assertFalse(is_duplicate_story(distinct, history))
         self.assertFalse(titles_look_similar("Apple releases iOS update", "NVIDIA unveils GPU"))
 
+    def test_history_index_matches_brute_force_dedup(self):
+        posts = [
+            {"url": "https://a.example/1", "title": "OpenAI launches new reasoning model for developers"},
+            {"url": "https://a.example/2", "title": "NVIDIA unveils next generation data center GPU chip"},
+            {"url": "https://a.example/3", "title": "Apple releases iOS update with security fixes"},
+            {"url": "https://a.example/4", "title": "Major data breach hits cloud email provider"},
+            {"url": "https://a.example/5", "title": "SpaceX Starship test flight reaches orbit again"},
+        ]
+        history = {"last_posted_at": None, "posts": posts}
+        candidates = [
+            Story("OpenAI launches its new reasoning model for developers worldwide", "https://x.example/a", "S", "2026-11-29T12:00:00+00:00", "", 1),
+            Story("Completely unrelated cooking recipe trends online today", "https://x.example/b", "S", "2026-11-29T12:00:00+00:00", "", 1),
+            Story("Different headline entirely", "https://a.example/3?utm_source=rss", "S", "2026-11-29T12:00:00+00:00", "", 1),
+            Story("Major data breach hits cloud email provider service", "https://x.example/c", "S", "2026-11-29T12:00:00+00:00", "", 1),
+            Story("aichiplaunch", "https://x.example/d", "S", "2026-11-29T12:00:00+00:00", "", 1),
+        ]
+        index = HistoryIndex(history)
+        for candidate in candidates:
+            brute_force = any(
+                normalize_url(candidate.link) == normalize_url(str(past.get("url", "")))
+                and candidate.link
+                or titles_look_similar(candidate.title, str(past.get("title", "")))
+                for past in posts
+            )
+            self.assertEqual(index.is_duplicate(candidate), brute_force, candidate.title)
+
     def test_unknown_published_sorts_below_dated_story_on_score_tie(self):
         dated = Story("Dated", "https://a.example", "Src", "2026-11-29T10:00:00+00:00", "", 10)
         undated = Story("Undated", "https://b.example", "Src", "Unknown", "", 10)
@@ -139,6 +182,472 @@ class TechBriefTests(unittest.TestCase):
         history_old = {"last_posted_at": (now - timedelta(hours=5)).isoformat(), "posts": []}
         allowed_old, _ = can_post_now(history_old, now, min_hours_between_posts=4)
         self.assertTrue(allowed_old)
+
+    def test_fresh_story_scores_above_older_same_text(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        fresh = score_story("OpenAI chip", "AI", now - timedelta(minutes=30), now)
+        old = score_story("OpenAI chip", "AI", now - timedelta(days=2), now)
+        self.assertGreater(fresh, old + 4)
+
+    def test_title_keywords_outweigh_generic_company_mentions(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        ai_title = score_story("OpenAI reasoning model", "", None, now)
+        generic_title = score_story("Apple Google Microsoft earnings", "", None, now)
+        in_description = score_story("Update", "OpenAI reasoning model", None, now)
+        self.assertGreater(ai_title, generic_title * 2)
+        self.assertEqual(ai_title, in_description * 2)  # title x2, description x1
+
+    def test_repeated_and_overlapping_keywords_not_double_counted(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        # "openai" in title once (8x2) + "reasoning model" description once (8x1); repeats add nothing.
+        self.assertEqual(score_story("OpenAI OpenAI OpenAI", "OpenAI reasoning model", None, now), 24)
+        # "data breach" (9x2) suppresses contained "breach"; moderate breaking bonus +4.
+        self.assertEqual(score_story("data breach", "", None, now), 22)
+
+    def test_negative_keywords_penalize_deals_and_rumours(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        deals = score_story("Best Samsung smartphone deals this week", "discount code coupon buy now", None, now)
+        self.assertLess(deals, 0)
+        rumour = score_story("New iPhone rumor suggests new colors", "", None, now)
+        confirmed = score_story("New iPhone colors revealed", "", None, now)
+        self.assertLess(rumour, confirmed)
+
+    def test_freshness_bonus_bands(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        base = score_story("OpenAI", "", None, now)
+        cases = [
+            (timedelta(minutes=30), 10),
+            (timedelta(minutes=45), 8),
+            (timedelta(hours=2), 5),
+            (timedelta(hours=5), 2),
+            (timedelta(hours=12), 0),
+            (timedelta(hours=30), -10),
+        ]
+        for age, bonus in cases:
+            self.assertEqual(score_story("OpenAI", "", now - age, now), base + bonus, age)
+
+    def test_corroboration_bonuses_by_independent_sources(self):
+        published = "2026-11-29T11:00:00+00:00"
+        s1 = Story("OpenAI launches GPT-5 for developers globally", "https://a.example/1", "Source A", published, "", 10)
+        s2 = Story("OpenAI launches GPT-5 for developers globally today", "https://b.example/2", "Source B", published, "", 10)
+        s3 = Story("OpenAI launches GPT-5 for developers worldwide", "https://c.example/3", "Source C", published, "", 10)
+        unrelated = Story("Local weather forecast for tomorrow", "https://d.example/4", "Source D", published, "", 10)
+        apply_corroboration_bonuses([s1, s2, s3, unrelated])
+        self.assertEqual((s1.score, s2.score, s3.score), (22, 22, 22))  # 3 sources: +12
+        self.assertEqual(unrelated.score, 10)
+
+    def test_strong_breaking_requires_fresh_and_high_score(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        fresh = Story("Emergency patch issued for major cyberattack", "https://a.example/1", "Src", (now - timedelta(hours=1)).isoformat(), "", 30)
+        allowed, reason = is_breaking_story(fresh, [fresh], now)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "breaking_strong")
+
+        old = Story("Emergency patch issued for major cyberattack", "https://a.example/1", "Src", (now - timedelta(hours=30)).isoformat(), "", 40)
+        allowed_old, _ = is_breaking_story(old, [old], now)
+        self.assertFalse(allowed_old)
+
+        weak = Story("Emergency patch issued for major cyberattack", "https://a.example/1", "Src", (now - timedelta(hours=1)).isoformat(), "", 10)
+        allowed_weak, _ = is_breaking_story(weak, [weak], now)
+        self.assertFalse(allowed_weak)
+
+    def test_moderate_breaking_requires_corroboration(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        published = (now - timedelta(hours=1)).isoformat()
+        single = Story("Major data breach hits cloud provider", "https://a.example/1", "Source A", published, "", 30)
+        allowed_single, _ = is_breaking_story(single, [single], now)
+        self.assertFalse(allowed_single)  # "data breach" is moderate: one source is not enough
+        self.assertEqual(count_independent_sources(single, [single]), 1)
+
+        corroborating = Story("Major data breach hits cloud email provider", "https://b.example/2", "Source B", published, "", 30)
+        allowed, reason = is_breaking_story(single, [single, corroborating], now)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "breaking_corroborated")
+
+        # Generic words alone ("exploit", "lawsuit") never trigger the lane.
+        generic = Story("Company faces exploit lawsuit after earnings", "https://a.example/9", "Source A", published, "", 35)
+        allowed_generic, _ = is_breaking_story(generic, [generic], now)
+        self.assertFalse(allowed_generic)
+
+    def test_breaking_corroboration_from_independent_source(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        published = (now - timedelta(hours=2)).isoformat()
+        s1 = Story("OpenAI launches GPT-5 for developers globally", "https://a.example/1", "Source A", published, "", 35)
+        s2 = Story("OpenAI launches GPT-5 for developers globally today", "https://b.example/2", "Source B", published, "", 35)
+        allowed, reason = is_breaking_story(s1, [s1, s2], now)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "breaking_corroborated")
+
+    def test_breaking_story_bypasses_regular_cooldown_but_still_needs_ai(self):
+        now = datetime.now(timezone.utc)
+        breaking = Story(
+            "Emergency patch issued after major cyberattack on cloud provider",
+            "https://a.example/breach",
+            "Src",
+            (now - timedelta(minutes=30)).isoformat(),
+            "ransomware security incident",
+            35,
+        )
+        history = {"last_posted_at": (now - timedelta(hours=2)).isoformat(), "posts": []}
+
+        with patch("src.pipeline.generate_ai_caption", return_value=(
+            "An emergency patch was issued after a major cyberattack on a cloud provider today.\n\n#AI #TechNews",
+            "approved", "Reputable report",
+        )) as ai_mock, patch("src.pipeline.publish_to_facebook", return_value=(True, "123_breach", "published")):
+            evaluated, summary = select_and_publish(
+                stories=[breaking],
+                history=history,
+                auto_post=True,
+                min_post_score=22,
+                min_hours_between_posts=4,
+                max_posts_per_run=1,
+                max_ai_candidates=5,
+                page_id="123",
+                fb_token="tok",
+                graph_version="v21.0",
+            )
+
+        ai_mock.assert_called_once()
+        self.assertEqual(summary["posts_published"], 1)
+        self.assertEqual(summary["breaking_evaluated"], 1)
+        self.assertEqual(evaluated[0].post_status, "published")
+        self.assertTrue(evaluated[0].ai_reason.startswith("breaking_strong"))
+
+    def test_non_breaking_story_still_blocked_by_cooldown(self):
+        now = datetime.now(timezone.utc)
+        regular = Story(
+            "NVIDIA announces new GPU for laptops",
+            "https://a.example/gpu",
+            "Src",
+            (now - timedelta(minutes=30)).isoformat(),
+            "Specs details",
+            35,
+        )
+        history = {"last_posted_at": (now - timedelta(hours=2)).isoformat(), "posts": []}
+
+        with patch("src.pipeline.generate_ai_caption") as ai_mock:
+            evaluated, summary = select_and_publish(
+                stories=[regular],
+                history=history,
+                auto_post=True,
+                min_post_score=22,
+                min_hours_between_posts=4,
+                max_posts_per_run=1,
+                max_ai_candidates=5,
+                page_id="123",
+                fb_token="tok",
+                graph_version="v21.0",
+            )
+
+        ai_mock.assert_not_called()
+        self.assertEqual(summary["posts_published"], 0)
+        self.assertTrue(evaluated[0].post_status.startswith("skipped_cooldown_active"))
+
+    def test_international_and_unknown_company_model_releases_score_high(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        deepseek = score_story("DeepSeek releases reasoning model", "", None, now)
+        generic = score_story("Apple Google Microsoft earnings", "", None, now)
+        self.assertGreater(deepseek, generic * 2)
+        self.assertGreaterEqual(deepseek, 28)
+        # Previously unknown organizations qualify via release significance:
+        # multimodal model + MoE + 120B parameter scale + launch verb.
+        unknown_org = score_story("Zylith Labs unveils 120B MoE multimodal model", "new architecture", None, now)
+        self.assertGreaterEqual(unknown_org, 35)
+
+    def test_ambiguous_keywords_require_ai_context(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(score_story("Falcon birdwatching tour spotting guide", "wildlife photography trip", None, now), 0)
+        self.assertEqual(score_story("Kimi wins weekend marathon race", "sports results", None, now), 0)
+        self.assertLess(score_story("GLM regression model for statistics research", "generalized linear model results", None, now), 5)
+        falcon_ai = score_story("Falcon LLM language model release", "AI model from TII", None, now)
+        self.assertGreater(falcon_ai, 30)
+
+    def test_company_aliases_do_not_stack_points(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        # google(2) + deepmind(8) + alphabet(2) in one story: only deepmind counts, x2 title.
+        self.assertEqual(score_story("Google DeepMind Alphabet partnership", "", None, now), 16)
+
+    def test_native_language_keywords_score(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        self.assertGreaterEqual(score_story("国产人工智能大模型发布", "", None, now), 30)
+        self.assertGreater(score_story("인공지능 반도체 뉴스", "", None, now), 20)
+
+    def test_huggingface_filter_excludes_routine_and_dedupes_mirrors(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        cutoff = now - timedelta(hours=24)
+        recent = "2026-11-29T11:00:00.000Z"
+        models = [
+            {"id": "alice/Zylith-1-Reasoning-70B", "createdAt": recent, "downloads": 200, "likes": 20, "pipeline_tag": "text-generation", "tags": []},
+            {"id": "carol/Zylith-1-Reasoning-70B", "createdAt": recent, "downloads": 50, "likes": 2, "pipeline_tag": "text-generation", "tags": []},
+            {"id": "bob/Zylith-1-Reasoning-70B-GGUF", "createdAt": recent, "downloads": 4000, "likes": 90, "pipeline_tag": "text-generation", "tags": []},
+            {"id": "someone/Qwen3-7B-AWQ", "createdAt": recent, "downloads": 4000, "likes": 90, "pipeline_tag": "text-generation", "tags": []},
+            {"id": "x/Zylith-TestRepo", "createdAt": recent, "downloads": 500, "likes": 50, "pipeline_tag": "text-generation", "tags": []},
+            {"id": "x/random-model-1", "createdAt": recent, "downloads": 0, "likes": 0, "pipeline_tag": None, "tags": []},
+            {"id": "x/finetune-llama-7b", "createdAt": recent, "downloads": 1000, "likes": 80, "pipeline_tag": "text-generation", "tags": []},
+            {"id": "x/Old-Flagship-Model", "createdAt": "2026-11-20T11:00:00.000Z", "downloads": 99999, "likes": 9999, "pipeline_tag": "text-generation", "tags": []},
+        ]
+        kept = _filter_hf_models(models, cutoff)
+        self.assertEqual([m["id"] for m in kept], ["alice/Zylith-1-Reasoning-70B"])
+
+    def test_openrouter_filter_requires_significance_and_dedupes_variants(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        cutoff = now - timedelta(hours=24)
+        recent = int((now - timedelta(hours=1)).timestamp())
+        old = int((now - timedelta(days=10)).timestamp())
+        models = [
+            {"id": "qwen/qwen3-next", "name": "Qwen: Qwen3 Next", "created": recent, "context_length": 262144, "pricing": {"prompt": "0.1", "completion": "0.1"}},
+            {"id": "qwen/qwen3-next:free", "name": "Qwen: Qwen3 Next (free)", "created": recent, "context_length": 262144, "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "acme/big-reasoning-70b", "name": "Acme Big Reasoning", "created": recent, "context_length": 128000, "pricing": {"prompt": "0.1", "completion": "0.1"}},
+            {"id": "acme/free-tool", "name": "Acme Free Tool", "created": recent, "context_length": 200000, "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "acme/tiny-chat", "name": "Acme Tiny Chat", "created": recent, "context_length": 8192, "pricing": {"prompt": "0.1", "completion": "0.1"}},
+            {"id": "acme/old-flagship", "name": "Acme Old Flagship Reasoning", "created": old, "context_length": 262144, "pricing": {"prompt": "0.1", "completion": "0.1"}},
+        ]
+        kept_ids = {m["id"] for m in _filter_openrouter_models(models, now, cutoff)}
+        self.assertEqual(kept_ids, {"qwen/qwen3-next", "acme/big-reasoning-70b", "acme/free-tool"})
+
+    def test_first_party_release_can_confirm_breaking_but_rumours_cannot(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        published = (now - timedelta(minutes=30)).isoformat()
+        first_party = Story("OpenAI officially launches reasoning model", "https://openai.example/1", "OpenAI", published, "", 40)
+        allowed, reason = is_breaking_story(first_party, [first_party], now)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "breaking_first_party")
+
+        partnership = Story("OpenAI announces new partnership", "https://openai.example/2", "OpenAI", published, "", 40)
+        allowed_partnership, _ = is_breaking_story(partnership, [partnership], now)
+        self.assertFalse(allowed_partnership)
+
+        rumour = Story("OpenAI officially launches reasoning model amid rumor", "https://openai.example/3", "OpenAI", published, "", 40)
+        allowed_rumour, _ = is_breaking_story(rumour, [rumour], now)
+        self.assertFalse(allowed_rumour)
+
+        third_party = Story("OpenAI officially launches reasoning model", "https://news.example/4", "Tech News Daily", published, "", 40)
+        allowed_third, _ = is_breaking_story(third_party, [third_party], now)
+        self.assertFalse(allowed_third)
+
+    def test_multicategory_classification(self):
+        primary, _ = classify_story("DeepSeek reasoning model beats benchmark", "new large language model release")
+        self.assertEqual(primary, "artificial-intelligence")
+
+        primary, secondary = classify_story("Military drone squadron tested with AI coordination", "autonomous drone swarm flight test")
+        self.assertEqual(primary, "defence-technology")
+
+        # Technology finance requires technology context.
+        primary, secondary = classify_story("Semiconductor earnings: chipmaker beats forecasts", "technology earnings results")
+        self.assertEqual(primary, "semiconductors-hardware")
+        self.assertIn("technology-finance", secondary)
+        primary, _ = classify_story("Company reports earnings", "general business results")
+        self.assertEqual(primary, "other-technology")
+
+        # Generic military/government stories do not classify as defence-tech.
+        primary, _ = classify_story("Government announces military parade", "national ceremony funding")
+        self.assertEqual(primary, "other-technology")
+        primary, _ = classify_story("Army awards contract for drone systems", "defense drone program")
+        self.assertEqual(primary, "defence-technology")
+
+        # Unknown companies qualify through event vocabulary.
+        primary, secondary = classify_story("Novabio gene editing therapy enters trials", "CRISPR clinical trial results")
+        self.assertEqual(primary, "biotechnology-medtech")
+
+        # Publisher-context hints classify vertical-source stories.
+        primary, _ = classify_story("Pentagon updates procurement rules", "policy announcement", source="Defense News")
+        self.assertEqual(primary, "defence-technology")
+        primary, _ = classify_story("New therapy shows promise in early study", "preliminary results", source="STAT News")
+        self.assertEqual(primary, "biotechnology-medtech")
+
+        # Region attribution: source first, then title markers.
+        self.assertEqual(classify_region("TechNode", "Chip startup news"), "China")
+        self.assertEqual(classify_region("Hugging Face", "model x"), "Global (model discovery)")
+        self.assertEqual(classify_region("Random Blog", "DeepSeek model launch"), "China")
+        self.assertEqual(classify_region("Random Blog", "Local weather"), "Global / unspecified")
+
+    def test_generic_terms_do_not_qualify_stories(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        self.assertLess(score_story("Government announces funding for research program", "investment research breakthrough funding", None, now), 10)
+        self.assertLess(score_story("Military announces launch of training program", "government funding investment", None, now), 10)
+        self.assertLess(score_story("Company shares rise after investment news", "stock market funding round", None, now), 10)
+
+    def test_diversity_order_demotes_dominant_category_but_exempts_breaking(self):
+        from src.pipeline import _diversity_adjusted_order
+
+        now = datetime.now(timezone.utc)
+        published = (now - timedelta(minutes=30)).isoformat()
+
+        def ordered(candidates, history):
+            return _diversity_adjusted_order(
+                candidates, history, now,
+                breaking_min_score=28, breaking_max_age_hours=3.0,
+                breaking_min_independent_sources=2,
+                diversity_window=12, diversity_max_share=0.5, diversity_penalty=12,
+            )
+
+        ai_history = {"posts": [{"category": "artificial-intelligence", "title": "Old AI story"}] * 10}
+        ai_story = Story("OpenAI launches reasoning model", "https://a.example/1", "Source A", published, "", 40, category="artificial-intelligence")
+        quantum_story = Story("Quantum computing advances error correction", "https://b.example/2", "Source B", published, "qubit progress", 30, category="quantum-computing")
+        result = ordered([ai_story, quantum_story], ai_history)
+        self.assertEqual([s.title for s in result], [quantum_story.title, ai_story.title])
+
+        cyber_history = {"posts": [{"category": "cybersecurity-privacy", "title": "Old cyber story"}] * 10}
+        regular_cyber = Story("Cybersecurity company reports quarterly growth", "https://c.example/3", "Source C", published, "", 35, category="cybersecurity-privacy")
+        breaking_cyber = Story("Emergency patch issued for major cyberattack", "https://d.example/4", "Source D", published, "", 30, category="cybersecurity-privacy")
+        result = ordered([regular_cyber, breaking_cyber], cyber_history)
+        self.assertEqual([s.title for s in result], [breaking_cyber.title, regular_cyber.title])
+
+    def test_conditional_fetch_304_skips_parsing_and_200_sends_etag(self):
+        from types import SimpleNamespace
+
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        cutoff = now - timedelta(hours=24)
+        seen_kwargs: dict = {}
+
+        def fake_parse_changed(url, **kwargs):
+            seen_kwargs.update(kwargs)
+            return SimpleNamespace(
+                feed={"title": "Test Feed"}, bozo=False, status=200, etag='"v2"',
+                headers={"ETag": '"v2"', "Last-Modified": "Sun, 29 Nov 2026 11:00:00 GMT"},
+                entries=[{
+                    "title": "OpenAI launches reasoning model",
+                    "link": "https://example.com/story",
+                    "summary": "summary text",
+                    "published_parsed": (2026, 11, 29, 11, 30, 0, 6, 333, -1),
+                }],
+            )
+
+        result, stories, poll_info = _collect_one_feed(
+            "https://example.com/feed", now, cutoff,
+            state_entry={"etag": '"v1"'}, parse_fn=fake_parse_changed,
+        )
+        self.assertEqual(seen_kwargs.get("etag"), '"v1"')
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(len(stories), 1)
+        self.assertEqual(poll_info["outcome"], "changed")
+        self.assertEqual(poll_info["etag"], '"v2"')
+
+        def fake_parse_304(url, **kwargs):
+            return SimpleNamespace(feed={"title": "Test Feed"}, bozo=False, status=304, etag='"v2"', headers={"ETag": '"v2"'}, entries=[])
+
+        result304, stories304, poll304 = _collect_one_feed(
+            "https://example.com/feed", now, cutoff,
+            state_entry={"etag": '"v2"'}, parse_fn=fake_parse_304,
+        )
+        self.assertEqual(result304["status"], "unchanged")
+        self.assertEqual(stories304, [])
+        self.assertEqual(poll304["outcome"], "unchanged")
+
+    def test_conditional_fetch_error_respects_retry_after(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+
+        class FakeHTTPError(Exception):
+            headers = {"Retry-After": "120"}
+
+        def fake_parse_error(url, **kwargs):
+            raise FakeHTTPError("429 too many")
+
+        _, _, poll_info = _collect_one_feed(
+            "https://example.com/feed", now, now - timedelta(hours=24), parse_fn=fake_parse_error
+        )
+        self.assertEqual(poll_info["outcome"], "error")
+        self.assertEqual(poll_info["retry_after_seconds"], 120)
+
+    def test_adaptive_polling_intervals_and_retry_after(self):
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(parse_retry_after("120", now), 120)
+        future = (now + timedelta(minutes=30)).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        self.assertEqual(parse_retry_after(future, now), 1800)
+
+        entry = record_result({}, "changed", now, etag='"e1"')
+        self.assertEqual(entry["next_poll_at"], "2026-11-29T12:05:00+00:00")
+        self.assertFalse(is_due(entry, now + timedelta(minutes=4)))
+        self.assertTrue(is_due(entry, now + timedelta(minutes=5)))
+
+        quiet = {"last_changed_at": (now - timedelta(hours=12)).isoformat()}
+        self.assertEqual(poll_interval_minutes(quiet, False, now), 30)
+        stale = {"last_changed_at": (now - timedelta(days=3)).isoformat()}
+        self.assertEqual(poll_interval_minutes(stale, False, now), 60)
+
+        errored = record_result({}, "error", now, retry_after_seconds=7200)
+        self.assertEqual(errored["consecutive_errors"], 1)
+        self.assertEqual(errored["next_poll_at"], "2026-11-29T14:00:00+00:00")
+
+    def test_poll_state_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "poll_state.json"
+            state = {"https://example.com/feed": {"etag": '"x"', "requests_total": 3}}
+            save_poll_state(state, path)
+            self.assertEqual(load_poll_state(path)["https://example.com/feed"]["etag"], '"x"')
+            self.assertEqual(load_poll_state(Path(tmp) / "missing.json"), {})
+
+    def test_pending_queue_corroboration_ai_cache_and_claim(self):
+        now = datetime.now(timezone.utc)
+        published = (now - timedelta(minutes=30)).isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PendingStore(Path(tmp) / "pending.json")
+            s1 = Story("OpenAI launches reasoning model globally", "https://a.example/story", "TechCrunch", published, "summary one", 35)
+            s2 = Story("OpenAI launches reasoning model globally today", "https://b.example/story", "The Verge", published, "summary two", 36)
+            pool = store.upsert_stories([s1, s2], now, min_score=18)
+            self.assertEqual(store.pending_count(), 1)  # merged, not duplicated
+            record = store.get(s1.link)
+            self.assertIsNotNone(record)
+            self.assertEqual(len(record["sources"]), 2)
+            self.assertTrue(record["corroborated_at"])
+            self.assertTrue(s1.first_seen_at)
+
+            approved_caption = "OpenAI launched a new reasoning model with improved performance today.\n\n#AI #TechNews"
+            store.mark_ai_evaluated(s1, "approved", "ok", approved_caption, now)
+            cached = store.cached_ai_result(s1)
+            self.assertIsNotNone(cached)
+            self.assertEqual(cached[1], "approved")
+            changed = Story(s1.title, s1.link, s1.source, s1.published, "materially different summary", 35)
+            self.assertIsNone(store.cached_ai_result(changed))
+            self.assertNotEqual(content_hash(s1), content_hash(changed))
+
+            self.assertTrue(store.claim(s1.link, "run-1", now))
+            self.assertFalse(store.claim(s1.link, "run-2", now))  # already claimed
+            store.mark_published(s1.link, "123_post", now)
+            self.assertFalse(store.claim(s1.link, "run-3", now))
+            self.assertEqual(store.pending_count(), 0)
+
+            store.save()
+            reloaded = PendingStore(Path(tmp) / "pending.json")
+            self.assertEqual(reloaded.get(s1.link)["status"], "published")
+
+    def test_pending_prune_removes_stale_pending(self):
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PendingStore(Path(tmp) / "pending.json")
+            story = Story("Old story", "https://a.example/old", "Src", (now - timedelta(days=5)).isoformat(), "", 30)
+            store.upsert_stories([story], now - timedelta(hours=100), min_score=18)
+            self.assertEqual(store.pending_count(), 1)
+            self.assertEqual(store.prune(now), 1)
+            self.assertEqual(store.pending_count(), 0)
+
+    def test_metrics_latency_percentiles_and_cache_rate(self):
+        self.assertEqual(percentile([60, 120, 180, 240], 50), 150)
+        self.assertAlmostEqual(percentile([60, 120, 180, 240], 95), 231, places=1)
+        records = [
+            {"published": "2026-11-29T10:00:00+00:00", "first_seen_at": "2026-11-29T10:01:00+00:00", "posted_at": "2026-11-29T10:03:00+00:00", "breaking_reason": "breaking_strong"},
+            {"published": "2026-11-29T10:00:00+00:00", "first_seen_at": "2026-11-29T10:03:00+00:00", "posted_at": "", "breaking_reason": ""},
+        ]
+        poll_state = {"https://example.com/feed": {"requests_total": 10, "not_modified_total": 8, "changes_total": 2}}
+        metrics = build_metrics(records, poll_state, {"ai_cache_hits": 3, "ai_calls": 5})
+        self.assertEqual(metrics["discovery_latency"]["count"], 2)
+        self.assertEqual(metrics["discovery_latency"]["median_seconds"], 120)
+        self.assertEqual(metrics["publication_to_facebook_latency"]["median_seconds"], 180)
+        self.assertEqual(metrics["breaking_candidates_detected"], 1)
+        self.assertEqual(metrics["overall_cache_hit_rate"], 0.8)
+        self.assertEqual(metrics["ai_requests_saved"], 3)
+
+    def test_workflow_structure_discovery_and_concurrency(self):
+        root = Path(__file__).resolve().parents[1]
+        discover = (root / ".github/workflows/discover.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch", discover)
+        self.assertIn("group: tech-brief-collector", discover)
+        self.assertIn("--publish-pending", discover)
+        self.assertIn("breaking_count: ${{ steps.run.outputs.breaking_count }}", discover)
+        self.assertIn("actions/cache@v4", discover)
+        self.assertIn("DISCOVERY_ONLY", discover)
+        collect = (root / ".github/workflows/collect-news.yml").read_text(encoding="utf-8")
+        self.assertNotIn('- cron: "17 */2 * * *"', collect)  # schedule removed (private-repo minutes)
 
     def test_parse_ai_response_accepts_valid_json_and_sanitizes_em_dash(self):
         raw = json.dumps({
@@ -252,7 +761,7 @@ class TechBriefTests(unittest.TestCase):
             return _FakeHTTPResponse({"id": "123_999"})
 
         with patch.dict(os.environ, {"FB_POST_MODE": "photo"}), \
-             patch("src.techbrief.story_image_bytes", return_value=(None, None)), \
+             patch("src.publisher.story_image_bytes", return_value=(None, None)), \
              patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
             ok, post_id, status = publish_to_facebook(story, "123", "system-token")
 
@@ -302,8 +811,8 @@ class TechBriefTests(unittest.TestCase):
             (None, "rejected_by_ai", "Shopping deal"),
             ("NVIDIA unveiled its new GPU today with upgraded memory bandwidth.\n\n#NVIDIA #GPU", "approved", "Primary announcement"),
         ]
-        with patch("src.techbrief.generate_ai_caption", side_effect=ai_results), \
-             patch("src.techbrief.publish_to_facebook", return_value=(True, "123_999", "published")):
+        with patch("src.pipeline.generate_ai_caption", side_effect=ai_results), \
+             patch("src.pipeline.publish_to_facebook", return_value=(True, "123_999", "published")):
             evaluated, summary = select_and_publish(
                 stories=[s1, s2],
                 history=history,
@@ -322,6 +831,7 @@ class TechBriefTests(unittest.TestCase):
         self.assertEqual(evaluated[1].post_status, "published")
         self.assertEqual(len(history["posts"]), 1)
         self.assertEqual(history["posts"][0]["post_id"], "123_999")
+        self.assertEqual(history["posts"][0]["category"], "semiconductors-hardware")
 
     def test_load_dotenv_sets_missing_vars_without_overriding(self):
         with tempfile.TemporaryDirectory() as tmp:
