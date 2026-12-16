@@ -166,12 +166,71 @@ function upsertStatement(env, url, fields) {
 // Feed checking
 // ---------------------------------------------------------------------------
 
+// Embedded fallback mirror of feeds.txt (the repo is private, so the raw
+// fetch below needs the token header and can still fail). Keep in sync when
+// feeds.txt changes; the raw fetch is tried first and wins when it works.
+const EMBEDDED_FEEDS = [
+  "https://feeds.arstechnica.com/arstechnica/index", "https://www.theverge.com/rss/index.xml",
+  "https://techcrunch.com/feed/", "https://www.wired.com/feed/rss",
+  "https://www.bleepingcomputer.com/feed/", "https://blog.google/technology/ai/rss/",
+  "https://blogs.nvidia.com/feed/", "https://openai.com/news/rss.xml",
+  "https://feeds.bbci.co.uk/news/technology/rss.xml", "https://www.engadget.com/rss.xml",
+  "https://www.theregister.com/headlines.atom", "https://www.cnet.com/rss/news/",
+  "https://www.zdnet.com/news/rss.xml", "https://techcrunch.com/category/artificial-intelligence/feed/",
+  "https://www.wired.com/feed/tag/ai/latest/rss", "https://the-decoder.com/feed/",
+  "https://www.technologyreview.com/feed/", "https://huggingface.co/blog/feed.xml",
+  "https://blogs.microsoft.com/feed/", "https://aws.amazon.com/about-aws/whats-new/recent/feed/",
+  "https://www.sciencedaily.com/rss/computers_math/artificial_intelligence.xml",
+  "https://krebsonsecurity.com/feed/", "https://www.darkreading.com/rss.xml",
+  "https://feeds.feedburner.com/TheHackersNews", "https://9to5mac.com/feed/",
+  "https://9to5google.com/feed/", "https://www.androidauthority.com/feed/",
+  "https://feeds.macrumors.com/MacRumors", "https://www.gsmarena.com/rss-news-reviews.php3",
+  "https://technode.com/feed/", "https://pandaily.com/feed/", "https://www.scmp.com/rss/91/feed",
+  "https://asiatimes.com/feed/", "https://www.japantimes.co.jp/feed/",
+  "https://indianexpress.com/section/technology/feed/", "https://inc42.com/feed/",
+  "https://e27.co/feed/", "https://vulcanpost.com/feed/", "https://www.wamda.com/feed",
+  "https://techcabal.com/feed/", "https://disrupt-africa.com/feed/", "https://latamlist.com/feed/",
+  "https://betakit.com/feed/", "https://www.smartcompany.com.au/feed/", "https://tech.eu/feed/",
+  "https://thenextweb.com/feed", "https://www.heise.de/rss/heise.rdf",
+  "https://www.euronews.com/rss?level=themes&name=technology", "https://engineering.fb.com/feed/",
+  "https://sakana.ai/feed", "https://www.servethehome.com/feed/", "https://semianalysis.com/feed/",
+  "https://chipsandcheese.com/feed/", "https://thequantuminsider.com/feed/",
+  "https://spacenews.com/feed/", "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+  "https://www.canarymedia.com/feed/", "https://www.pv-tech.org/feed/",
+  "https://robohub.org/feed/", "https://thediplomat.com/feed/",
+  "https://www.defensenews.com/feed/", "https://breakingdefense.com/feed/",
+  "https://defensescoop.com/feed/", "https://www.pymnts.com/feed/",
+  "https://www.bankingdive.com/feeds/news/", "https://www.theblock.co/rss.xml",
+  "https://www.statnews.com/feed/", "https://www.genengnews.com/feed/",
+  "https://www.utilitydive.com/feeds/news/", "https://www.energy-storage.news/feed/",
+  "https://www.lightreading.com/rss.xml", "https://www.sciencenews.org/feed",
+  "https://www.newscientist.com/feed/", "https://api.quantamagazine.org/feed/",
+  "https://www.eetimes.com/feed/", "https://github.blog/changelog/feed/",
+  "https://kubernetes.io/feed.xml", "https://thenewstack.io/feed/", "https://devops.com/feed/",
+  "https://www.polygon.com/rss/index.xml", "https://www.eurogamer.net/feed",
+  "https://www.gamesindustry.biz/feed", "https://agfundernews.com/feed/",
+  "https://www.darpa.mil/rss.xml",
+  "https://www.gov.uk/government/organisations/department-for-science-innovation-and-technology.atom",
+  "https://www.roboticstomorrow.com/rss/newsfeed.xml",
+];
+
 async function fetchFeedList(cfg) {
   const url = `https://raw.githubusercontent.com/${cfg.repo}/${cfg.ref}/feeds.txt`;
-  const res = await fetch(url, { headers: { "User-Agent": "techbrief-dispatch-worker" } });
-  if (!res.ok) throw new Error(`feed_list_${res.status}`);
-  const text = await res.text();
-  return text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const attempts = [
+    { "User-Agent": "techbrief-dispatch-worker" },
+    { "User-Agent": "techbrief-dispatch-worker", Authorization: `Bearer ${cfg.token}` },
+  ];
+  for (const headers of attempts) {
+    try {
+      const res = await fetch(url, { headers });
+      if (!res.ok) continue;
+      const text = await res.text();
+      const urls = text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+      if (urls.length >= 10) return urls;
+    } catch { /* fall through to embedded list */ }
+  }
+  console.error(`feed_list_fetch_failed: using embedded fallback (${EMBEDDED_FEEDS.length} feeds)`);
+  return EMBEDDED_FEEDS;
 }
 
 async function checkOne(url, state, nowMs) {
@@ -223,6 +282,14 @@ async function checkFeeds(env, cfg, nowMs) {
   }
   const changed = [];
   const statements = [];
+  // Cap fetches per invocation: Workers Free allows 50 subrequests, and the
+  // raw feeds.txt fetch + GitHub dispatch also count. Deferred sources stay
+  // due and are picked up on the next minute tick.
+  const MAX_CHECKS_PER_TICK = 40;
+  if (due.length > MAX_CHECKS_PER_TICK) {
+    console.log(`deferring ${due.length - MAX_CHECKS_PER_TICK} due source(s) to next tick`);
+    due.length = MAX_CHECKS_PER_TICK;
+  }
   // Bounded concurrency (<=6 simultaneous connections per Worker limits).
   for (let i = 0; i < due.length; i += 6) {
     const batch = due.slice(i, i + 6);
