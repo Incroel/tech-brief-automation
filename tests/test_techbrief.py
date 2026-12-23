@@ -11,7 +11,7 @@ from unittest.mock import patch
 from src.feeds import _collect_one_feed, _filter_hf_models, _filter_openrouter_models
 from src.metrics import build_metrics, percentile
 from src.pending import PendingStore, content_hash
-from src.publisher import publish_photo_story, should_publish_story, story_caption
+from src.publisher import publish_photo_story, should_publish_story
 from src.state import (
     is_due,
     load_poll_state,
@@ -1335,30 +1335,6 @@ class TechBriefTests(unittest.TestCase):
         )
         self.assertNotIn("token", post_request.full_url.lower())
 
-    def test_story_caption_shortens_long_titles_and_keeps_hashtags(self):
-        short = Story(
-            "Big launch today",
-            "https://a.example/s",
-            "Src",
-            "2026-11-29T10:00:00+00:00",
-            "Sum",
-            10,
-        )
-        self.assertEqual(story_caption(short), "Big launch today #TechNews #Technology")
-
-        long_story = Story(
-            "A very long headline about a major technology announcement today ",
-            "https://a.example/s",
-            "Src",
-            "2026-11-29T10:00:00+00:00",
-            "Sum",
-            10,
-        )
-        long_story.title = "word " * 60
-        caption = story_caption(long_story)
-        self.assertLessEqual(len(caption), 220)
-        self.assertTrue(caption.endswith("#TechNews #Technology"))
-
     def test_should_publish_story_modes(self):
         url = "https://img.example/x.jpg"
         self.assertTrue(should_publish_story("all", False, url))
@@ -1371,7 +1347,7 @@ class TechBriefTests(unittest.TestCase):
         self.assertTrue(should_publish_story(" ALL ", False, url))
         self.assertFalse(should_publish_story("garbage", True, url))
 
-    def test_publish_photo_story_posts_url_with_bearer_header(self):
+    def test_publish_photo_story_uploads_unpublished_then_publishes(self):
         story = Story(
             "Big launch today",
             "https://a.example/s",
@@ -1387,23 +1363,35 @@ class TechBriefTests(unittest.TestCase):
             captured_requests.append(req)
             if "fields=access_token" in req.full_url:
                 return _FakeHTTPResponse({"access_token": "page-token-xyz"})
-            return _FakeHTTPResponse({"id": "story_123"})
+            if req.full_url.endswith("/photo_stories"):
+                return _FakeHTTPResponse({"success": True, "post_id": 1234})
+            return _FakeHTTPResponse({"id": "photo_9"})
 
-        with patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen):
+        with (
+            patch(
+                "src.publisher.story_image_bytes",
+                return_value=(b"\xff\xd8\xff\xe0fakejpegdata", "image/jpeg"),
+            ),
+            patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
             ok, story_id, status = publish_photo_story(story, "123", "system-token")
 
         self.assertTrue(ok)
-        self.assertEqual(story_id, "story_123")
+        self.assertEqual(story_id, "1234")
         self.assertEqual(status, "published_story")
-        post_request = captured_requests[-1]
-        self.assertTrue(post_request.full_url.endswith("/photo_stories"))
-        self.assertEqual(
-            post_request.get_header("Authorization"), "Bearer page-token-xyz"
-        )
-        self.assertNotIn("token", post_request.full_url.lower())
-        form = urllib.parse.parse_qs(post_request.data.decode("utf-8"))
-        self.assertEqual(form["url"], ["https://img.example/story.jpg"])
-        self.assertIn("Big launch today", form["caption"][0])
+        post_requests = [r for r in captured_requests if r.get_method() == "POST"]
+        self.assertEqual(len(post_requests), 2)
+        self.assertTrue(post_requests[0].full_url.endswith("/photos"))
+        self.assertIn(b'name="published"', post_requests[0].data)
+        self.assertIn(b"false", post_requests[0].data)
+        self.assertTrue(post_requests[1].full_url.endswith("/photo_stories"))
+        form = urllib.parse.parse_qs(post_requests[1].data.decode("utf-8"))
+        self.assertEqual(form, {"photo_id": ["photo_9"]})
+        for post_request in post_requests:
+            self.assertEqual(
+                post_request.get_header("Authorization"), "Bearer page-token-xyz"
+            )
+            self.assertNotIn("token", post_request.full_url.lower())
 
     def test_publish_photo_story_failure_returns_status_without_raising(self):
         story = Story(
@@ -1419,21 +1407,69 @@ class TechBriefTests(unittest.TestCase):
         def fake_urlopen(req, timeout=30):
             if "fields=access_token" in req.full_url:
                 return _FakeHTTPResponse({"access_token": "page-token-xyz"})
-            raise urllib.error.HTTPError(
-                req.full_url,
-                403,
-                "Forbidden",
-                {},
-                io.BytesIO(b'{"error": {"message": "no story permission"}}'),
-            )
+            if req.full_url.endswith("/photo_stories"):
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    403,
+                    "Forbidden",
+                    {},
+                    io.BytesIO(b'{"error": {"message": "no story permission"}}'),
+                )
+            return _FakeHTTPResponse({"id": "photo_9"})
 
-        with patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen):
+        with (
+            patch(
+                "src.publisher.story_image_bytes",
+                return_value=(b"\xff\xd8\xff\xe0fakejpegdata", "image/jpeg"),
+            ),
+            patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
             ok, story_id, status = publish_photo_story(story, "123", "system-token")
 
         self.assertFalse(ok)
         self.assertIsNone(story_id)
         self.assertTrue(status.startswith("fb_http_403"))
         self.assertIn("no story permission", status)
+
+    def test_publish_photo_story_upload_failure_skips_publish(self):
+        story = Story(
+            "Big launch today",
+            "https://a.example/s",
+            "Src",
+            "2026-11-29T10:00:00+00:00",
+            "Sum",
+            10,
+            image_url="https://img.example/story.jpg",
+        )
+        captured_requests = []
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if "fields=access_token" in req.full_url:
+                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
+            raise urllib.error.HTTPError(
+                req.full_url,
+                403,
+                "Forbidden",
+                {},
+                io.BytesIO(b'{"error": {"message": "upload denied"}}'),
+            )
+
+        with (
+            patch(
+                "src.publisher.story_image_bytes",
+                return_value=(b"\xff\xd8\xff\xe0fakejpegdata", "image/jpeg"),
+            ),
+            patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            ok, story_id, status = publish_photo_story(story, "123", "system-token")
+
+        self.assertFalse(ok)
+        self.assertIsNone(story_id)
+        self.assertTrue(status.startswith("fb_http_403"))
+        self.assertFalse(
+            any(r.full_url.endswith("/photo_stories") for r in captured_requests)
+        )
 
     def test_pipeline_publishes_story_for_every_approved_post(self):
         story = Story(

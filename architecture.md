@@ -62,8 +62,9 @@ GitHub Actions: discover.yml (manual / Worker dispatch)
   ensured, image credit appended) — no outbound link in the post. Any
   image failure falls back to a link share (`message` + `link`) to
   `/{page_id}/feed`. Set `FB_POST_MODE=link` to disable photo posting. Every approved post
-  also publishes a photo Story (`POST /{page_id}/photo_stories` with the
-  public image URL and a shortened caption) when `FB_STORY_MODE` is `all`
+  also publishes a photo Story via an unpublished `/photos` upload
+  followed by `POST /{page_id}/photo_stories` with the resulting
+  `photo_id`, when `FB_STORY_MODE` is `all`
   (default) or `breaking` for breaking-lane posts; story failures never
   fail the feed post.
 - **Artifacts:** `news_candidates.md`, `news_candidates.json`, and
