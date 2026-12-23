@@ -323,7 +323,7 @@ jobs:
 
       - name: "Upload run report output"
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: pipeline-state-${{ github.run_number }}
           path: pipeline-state/
@@ -403,7 +403,7 @@ jobs:
           PY
 
       - name: "Upload final run report"
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: tech-brief-review-${{ github.run_number }}
           path: pipeline-state/output/
