@@ -71,7 +71,7 @@ def write_outputs(
             f"- **Published:** {story.published}",
             f"- **Relevance score:** {story.score}",
             f"- **Article:** {story.link}",
-            "- **Visual format:** Branded card (1080x1080 feed / 1080x1920 story)",
+            f"- **Image from feed:** {story.image_url or 'Branded card fallback'}",
             f"- **AI status:** {story.ai_status}",
             f"- **AI decision note:** {story.ai_reason or 'None'}",
             f"- **Facebook post status:** {story.post_status}",

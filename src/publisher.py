@@ -220,7 +220,11 @@ def publish_photo_story(
     so the feed-post upload cannot be recycled here. Failure is reported
     to the caller and must never fail the feed post.
     """
-    # Always render a branded 1080x1920 Story card (no third-party watermarked images).
+    if image_bytes is None:
+        image_bytes, image_content_type = story_image_bytes(
+            story, used_image_urls, used_image_hashes
+        )
+    # Render a branded 1080x1920 Story card with the real article photo inside.
     with contextlib.suppress(
         Exception
     ):  # fall back to raw image if card rendering fails
@@ -347,6 +351,171 @@ def resolve_page_token(page_id: str, token: str, graph_version: str) -> str:
         return token
 
 
+_SKIP_IMG_MARKERS = (
+    "logo",
+    "icon",
+    "avatar",
+    "favicon",
+    "sprite",
+    "badge",
+    "emoji",
+    "pixel",
+    "tracker",
+    "spinner",
+    "placeholder",
+    "author",
+    "profile",
+    "1x1",
+)
+_MIN_ARTICLE_IMAGE_BYTES = 12 * 1024  # skip tiny thumbnails/UI icons
+
+
+def fetch_article_images(
+    article_url: str, max_urls: int = 12, timeout: int = 20
+) -> list[str]:
+    """Extract candidate image URLs from an article page (og/twitter first, then <img>)."""
+    if not article_url or urllib.parse.urlsplit(article_url).scheme not in {
+        "http",
+        "https",
+    }:
+        return []
+    request = urllib.request.Request(
+        article_url, headers={"User-Agent": "TheTechBriefBot/1.0"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
+            raw = response.read(MAX_HTML_BYTES)
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ):
+        return []
+    text = raw.decode("utf-8", errors="ignore")
+    found: list[str] = []
+    seen_norm: set[str] = set()
+
+    def _add(raw_url: str) -> None:
+        if len(found) >= max_urls:
+            return
+        candidate = html.unescape(raw_url.strip())
+        if not candidate or candidate.startswith("data:"):
+            return
+        resolved = urllib.parse.urljoin(article_url, candidate)
+        parsed = urllib.parse.urlsplit(resolved)
+        if parsed.scheme not in {"http", "https"}:
+            return
+        lower = resolved.lower()
+        if lower.endswith((".svg", ".ico")) or any(
+            m in parsed.path.lower() for m in _SKIP_IMG_MARKERS
+        ):
+            return
+        norm = normalize_url(resolved)
+        if norm in seen_norm:
+            return
+        seen_norm.add(norm)
+        found.append(resolved)
+
+    for pattern in (
+        r'<meta[^>]+property=["\']og:image["\'][^>]*>',
+        r'<meta[^>]+name=["\']twitter:image["\'][^>]*>',
+    ):
+        for tag_match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            content_match = re.search(
+                r'content=["\']([^"\']+)["\']', tag_match.group(0), flags=re.IGNORECASE
+            )
+            if content_match:
+                _add(content_match.group(1))
+    for img_match in re.finditer(r"<img\b[^>]*>", text, flags=re.IGNORECASE):
+        if len(found) >= max_urls:
+            break
+        src_match = re.search(
+            r'\b(?:data-src|src)=["\']([^"\']+)["\']',
+            img_match.group(0),
+            flags=re.IGNORECASE,
+        )
+        if src_match:
+            _add(src_match.group(1))
+    return found
+
+
+def story_images(
+    story: Story,
+    used_image_urls: set[str] | None = None,
+    used_image_hashes: set[str] | None = None,
+    max_images: int = 5,
+) -> list[tuple[str, bytes, str]]:
+    """Collect up to max_images unique (url, bytes, content_type) for a story.
+
+    Checks RSS image first, then og:image / article <img> candidates.
+    Rejects images already used in history or duplicated within this post.
+    """
+    candidates: list[str] = []
+    if story.image_url:
+        candidates.append(story.image_url)
+    candidates.extend(fetch_article_images(story.link, max_urls=max_images * 3))
+
+    collected: list[tuple[str, bytes, str]] = []
+    seen_urls: set[str] = set(used_image_urls or ())
+    seen_hashes: set[str] = set(used_image_hashes or ())
+    for url in candidates:
+        if len(collected) >= max_images:
+            break
+        norm = normalize_url(url)
+        if norm and norm in seen_urls:
+            continue
+        data, content_type = download_image(url)
+        if not data or content_type not in IMAGE_EXTENSIONS:
+            continue
+        if len(data) < _MIN_ARTICLE_IMAGE_BYTES and collected:
+            continue
+        digest = image_sha256(data)
+        if digest in seen_hashes:
+            continue
+        seen_urls.add(norm)
+        seen_hashes.add(digest)
+        collected.append((url, data, content_type))
+    if collected:
+        story.image_url = collected[0][0]
+        story.image_hash = image_sha256(collected[0][1])
+    return collected
+
+
+def publish_multi_photo(
+    story: Story,
+    images: list[tuple[str, bytes, str]],
+    base: str,
+    effective_token: str,
+) -> tuple[bool, str | None, str]:
+    """Publish 2+ images in one Facebook feed post using attached_media[]."""
+    media_ids: list[str] = []
+    for _url, data, content_type in images:
+        upload_body, multipart_type = encode_multipart(
+            "", data, content_type, published=False
+        )
+        ok, photo_id, status = _fb_post(
+            f"{base}/photos", upload_body, multipart_type, effective_token
+        )
+        if ok and photo_id:
+            media_ids.append(photo_id)
+        elif not media_ids:
+            return False, None, status
+    if len(media_ids) < 2:
+        return False, None, "multi_photo_insufficient_uploads"
+    payload: dict[str, str] = {"message": photo_caption(story)}
+    for idx, media_id in enumerate(media_ids):
+        payload[f"attached_media[{idx}]"] = json.dumps({"media_fbid": media_id})
+    body = urllib.parse.urlencode(payload).encode("utf-8")
+    ok, post_id, status = _fb_post(
+        f"{base}/feed", body, "application/x-www-form-urlencoded", effective_token
+    )
+    if ok:
+        return True, post_id, f"published_multi_photo_{len(media_ids)}"
+    return False, None, status
+
+
 def publish_to_facebook(
     story: Story,
     page_id: str,
@@ -376,20 +545,32 @@ def publish_to_facebook(
     )
 
     mode = (os.getenv("FB_POST_MODE", "photo") or "photo").strip().lower()
-    if mode in {"photo", "card"}:
-        caption = (
-            photo_caption(story)
-            if image_bytes is not None
-            else ensure_hashtags(story.ai_caption or "")
-        )
+    if mode == "photo":
+        is_article_photo = image_bytes is not None
         if image_bytes is None:
-            # Always use a branded 1080x1080 card instead of third-party images
-            # (avoids copyright watermarks and repeated publisher banners).
-            try:
+            max_images = max(1, int(os.getenv("FB_MAX_POST_IMAGES", "5") or "5"))
+            collected = story_images(
+                story, used_image_urls, used_image_hashes, max_images=max_images
+            )
+            if len(collected) >= 2:
+                ok, post_id, status = publish_multi_photo(
+                    story, collected, base, effective_token
+                )
+                if ok:
+                    return True, post_id, status
+            if collected:
+                _url, image_bytes, image_content_type = collected[0]
+                is_article_photo = True
+        if image_bytes is None:
+            # Fall back to a branded 1080x1080 card when no unique photo exists.
+            with contextlib.suppress(Exception):
                 image_bytes, image_content_type = render_feed_card(story)
-            except Exception:
-                image_bytes, image_content_type = None, None
         if image_bytes and image_content_type in IMAGE_EXTENSIONS:
+            caption = (
+                photo_caption(story)
+                if is_article_photo
+                else ensure_hashtags(story.ai_caption or "")
+            )
             body, multipart_type = encode_multipart(
                 caption, image_bytes, image_content_type
             )
@@ -399,6 +580,19 @@ def publish_to_facebook(
             if ok:
                 return True, post_id, "published_photo"
             # Fall through to the link post below.
+    elif mode == "card":
+        card_bytes, card_type = None, None
+        with contextlib.suppress(Exception):
+            card_bytes, card_type = render_feed_card(story)
+        if card_bytes and card_type in IMAGE_EXTENSIONS:
+            body, multipart_type = encode_multipart(
+                ensure_hashtags(story.ai_caption or ""), card_bytes, card_type
+            )
+            ok, post_id, _status = _fb_post(
+                f"{base}/photos", body, multipart_type, effective_token
+            )
+            if ok:
+                return True, post_id, "published_photo"
 
     body = urllib.parse.urlencode(
         {
