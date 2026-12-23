@@ -4,7 +4,7 @@
 
 **Automated technology-news discovery, AI editorial gating, and attributed Facebook publishing.**
 
-[![Tests](https://img.shields.io/github/actions/workflow/status/Incroel/tech-brief-automation/tests.yml?branch=main)](https://github.com/Incroel/tech-brief-automation/actions/workflows/tests.yml)
+[![Quality](https://img.shields.io/github/actions/workflow/status/Incroel/tech-brief-automation/quality.yml?branch=main)](https://github.com/Incroel/tech-brief-automation/actions/workflows/tests.yml)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/)
 
@@ -109,6 +109,27 @@ python -m src.techbrief          # AUTO_POST defaults to false locally
 python -m unittest discover -s tests -v
 ```
 
+## Quality checks
+
+CI (`.github/workflows/quality.yml`) runs on every pull request and push
+to `main`: Ruff lint + format check, mypy type check, unit tests on
+Python 3.11/3.12/3.13 (with branch coverage on 3.12, gate at 65%),
+Bandit + pip-audit + Gitleaks security scans, and actionlint.
+
+Run the same checks locally:
+
+```bash
+python -m ruff check src tests scripts main.py
+python -m ruff format --check src tests scripts main.py
+python -m mypy src
+python -m bandit -r src
+python -m pip_audit -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+Optionally, `pre-commit install` enables the Ruff hooks
+(`.pre-commit-config.yaml`) before each commit.
+
 ## Configuration
 
 Add these repository secrets under
@@ -136,7 +157,7 @@ a real `.env` file.
 |---|---|---|
 | `discover.yml` | Incremental discovery, then publish-on-signal | Cloudflare Worker dispatch or manual |
 | `collect-news.yml` | Full validate → collect → AI gate → publish → report pipeline | Manual dispatch (`auto_post`: `default` / `true` / `false`) |
-| `tests.yml` | Unit test suite | Push affecting code/tests/dependencies, or manual |
+| `quality.yml` | Lint, format, type check, tests + coverage, security scans, workflow lint | Pull request / push to `main` / manual |
 
 The Cloudflare detector Worker lives in
 [`cloudflare/techbrief-dispatch`](cloudflare/techbrief-dispatch/README.md).

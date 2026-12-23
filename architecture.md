@@ -69,6 +69,11 @@ GitHub Actions: discover.yml (manual / Worker dispatch)
 - **Artifacts:** `news_candidates.md`, `news_candidates.json`, and
   `feed_status.json` for full run observability (2-day retention).
 
+Code-quality gates for every pull request and push to `main` live in
+`.github/workflows/quality.yml`: Ruff lint/format, mypy, unit tests on
+Python 3.11–3.13 with a 65% branch-coverage floor on 3.12,
+Bandit/pip-audit/Gitleaks security scans, and actionlint.
+
 ## CI pipeline stages (.github/workflows/collect-news.yml)
 
 ```text

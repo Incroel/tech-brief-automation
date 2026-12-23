@@ -1,9 +1,10 @@
 """Posted-story history, deduplication, cooldown, and breaking-lane policy."""
+
 from __future__ import annotations
 
 import difflib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ def load_history(path: Path = HISTORY_FILE, retention_days: int = 14) -> dict[st
     except (OSError, json.JSONDecodeError):
         return {"last_posted_at": None, "posts": []}
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    cutoff = datetime.now(UTC) - timedelta(days=retention_days)
     kept: list[dict[str, Any]] = []
     for item in data.get("posts", []):
         if not isinstance(item, dict):
@@ -52,7 +53,9 @@ def load_history(path: Path = HISTORY_FILE, retention_days: int = 14) -> dict[st
 
 def save_history(history: dict[str, Any], path: Path = HISTORY_FILE) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
 
 
 class HistoryIndex:
@@ -72,7 +75,9 @@ class HistoryIndex:
         for past in history.get("posts", []):
             if not isinstance(past, dict):
                 continue
-            past_url = past.get("normalized_url") or normalize_url(str(past.get("url", "")))
+            past_url = past.get("normalized_url") or normalize_url(
+                str(past.get("url", ""))
+            )
             if past_url:
                 self._urls.add(past_url)
             title = str(past.get("title", ""))
@@ -121,7 +126,7 @@ def can_post_now(
     try:
         last_posted = datetime.fromisoformat(str(last_posted_raw))
         if last_posted.tzinfo is None:
-            last_posted = last_posted.replace(tzinfo=timezone.utc)
+            last_posted = last_posted.replace(tzinfo=UTC)
     except ValueError:
         return True, "ok"
 
@@ -140,7 +145,7 @@ def story_age_hours(story: Story, now: datetime) -> float | None:
     except ValueError:
         return None
     if published.tzinfo is None:
-        published = published.replace(tzinfo=timezone.utc)
+        published = published.replace(tzinfo=UTC)
     return max(0.0, (now - published).total_seconds() / 3600)
 
 
@@ -158,7 +163,11 @@ def count_independent_sources(story: Story, candidates: list[Story]) -> int:
         # Cheap reject: no shared token and the ratio upper bound cannot pass.
         if story_tokens.isdisjoint(title_tokens(other.title)):
             other_norm = _norm_title(other.title)
-            if not other_norm or difflib.SequenceMatcher(None, story_norm, other_norm).quick_ratio() < 0.78:
+            if (
+                not other_norm
+                or difflib.SequenceMatcher(None, story_norm, other_norm).quick_ratio()
+                < 0.78
+            ):
                 continue
         if titles_look_similar(story.title, other.title):
             sources.add(source_key)

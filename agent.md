@@ -61,6 +61,7 @@ stage.
 
 ## Definition of done
 
-A change is complete when code runs, tests pass, output is reviewable,
-errors are visible, secrets are not exposed, `log.md` is updated, and
-documentation is updated.
+A change is complete when code runs, tests and quality gates pass
+(Ruff check/format, mypy, Bandit), output is reviewable, errors are
+visible, secrets are not exposed, `log.md` is updated, and documentation
+is updated.

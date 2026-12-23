@@ -7,11 +7,12 @@ when a second independent source arrives, and never re-call the AI for
 unchanged content. Publishing claims a record before the Facebook call to
 prevent duplicate posts from overlapping runs.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +26,12 @@ PENDING_RETENTION_HOURS = 72
 
 
 def content_hash(story: Story) -> str:
-    payload = f"{story.title}\n{story.link}\n{story.summary}".encode("utf-8")
+    payload = f"{story.title}\n{story.link}\n{story.summary}".encode()
     return hashlib.sha256(payload).hexdigest()[:16]
 
 
 def _iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat()
+    return value.astimezone(UTC).isoformat()
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -41,7 +42,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -121,7 +122,9 @@ class PendingStore:
         if isinstance(data, dict):
             records = data.get("records") or {}
             if isinstance(records, dict):
-                self.records = {str(k): v for k, v in records.items() if isinstance(v, dict)}
+                self.records = {
+                    str(k): v for k, v in records.items() if isinstance(v, dict)
+                }
             stats = data.get("stats") or {}
             if isinstance(stats, dict):
                 for key in self.stats:
@@ -145,13 +148,19 @@ class PendingStore:
         return self.records.get(normalize_url(url))
 
     def pending_records(self) -> list[dict[str, Any]]:
-        records = [r for r in self.records.values() if r.get("status") in ("pending", "claimed")]
+        records = [
+            r
+            for r in self.records.values()
+            if r.get("status") in ("pending", "claimed")
+        ]
         return sorted(records, key=lambda r: -(int(r.get("score") or 0)))
 
     def pending_count(self) -> int:
         return len(self.pending_records())
 
-    def upsert_stories(self, stories: list[Story], now: datetime, min_score: int) -> list[Story]:
+    def upsert_stories(
+        self, stories: list[Story], now: datetime, min_score: int
+    ) -> list[Story]:
         """Merge fresh stories into the queue; return the pending pool as
         Story objects (existing pending candidates included, so corroboration
         and previously-discovered candidates are not lost between runs)."""
@@ -169,7 +178,10 @@ class PendingStore:
                 for existing in self.records.values():
                     if existing.get("status") not in ("pending", "claimed"):
                         continue
-                    if existing.get("source", "").strip().lower() == story.source.strip().lower():
+                    if (
+                        existing.get("source", "").strip().lower()
+                        == story.source.strip().lower()
+                    ):
                         continue
                     if titles_look_similar(story.title, str(existing.get("title", ""))):
                         record = existing
@@ -194,19 +206,24 @@ class PendingStore:
                     if story.image_url:
                         record["image_url"] = story.image_url
                     self.dirty = True
-                if record.get("status") in ("rejected", "published"):
-                    # A materially updated story may be reconsidered.
-                    if record.get("ai_content_hash") != content_hash(story):
-                        record["status"] = "pending"
-                        record["ai_status"] = "not_requested"
-                        self.dirty = True
+                # A materially updated story may be reconsidered.
+                if record.get("status") in ("rejected", "published") and record.get(
+                    "ai_content_hash"
+                ) != content_hash(story):
+                    record["status"] = "pending"
+                    record["ai_status"] = "not_requested"
+                    self.dirty = True
             merged_this_run.add(key)
             # Reflect merged state back onto the in-memory story.
             story.first_seen_at = str(record.get("first_seen_at") or "")
             story.corroborated_at = str(record.get("corroborated_at") or "")
         # Pool = this run's merged stories (live objects) + still-pending
         # records not seen this run (converted back to Story objects).
-        pool = [s for s in stories if normalize_url(s.link) in merged_this_run or s.score >= min_score]
+        pool = [
+            s
+            for s in stories
+            if normalize_url(s.link) in merged_this_run or s.score >= min_score
+        ]
         seen_keys = {normalize_url(s.link) for s in pool}
         for record in self.pending_records():
             if record.get("normalized_url") not in seen_keys:
@@ -217,7 +234,9 @@ class PendingStore:
         record = self.get(story.link)
         if not record:
             return None
-        if record.get("ai_content_hash") == content_hash(story) and record.get("ai_status") in (
+        if record.get("ai_content_hash") == content_hash(story) and record.get(
+            "ai_status"
+        ) in (
             "approved",
             "rejected_by_ai",
         ):
@@ -230,7 +249,13 @@ class PendingStore:
         return None
 
     def mark_ai_evaluated(
-        self, story: Story, ai_status: str, ai_reason: str | None, caption: str | None, now: datetime, was_cached: bool = False
+        self,
+        story: Story,
+        ai_status: str,
+        ai_reason: str | None,
+        caption: str | None,
+        now: datetime,
+        was_cached: bool = False,
     ) -> None:
         record = self.get(story.link)
         if record is None:
@@ -308,15 +333,21 @@ class PendingStore:
         removed = 0
         for key, record in list(self.records.items()):
             status = record.get("status")
-            stamp = record.get("posted_at") if status in ("published", "rejected") else record.get("first_seen_at")
+            stamp = (
+                record.get("posted_at")
+                if status in ("published", "rejected")
+                else record.get("first_seen_at")
+            )
             parsed = _parse_iso(str(stamp or ""))
             if parsed is None:
                 continue
             age = now - parsed
-            if status in ("published", "rejected") and age > timedelta(days=TERMINAL_RETENTION_DAYS):
-                del self.records[key]
-                removed += 1
-            elif status == "pending" and age > timedelta(hours=PENDING_RETENTION_HOURS):
+            if (
+                status in ("published", "rejected")
+                and age > timedelta(days=TERMINAL_RETENTION_DAYS)
+            ) or (
+                status == "pending" and age > timedelta(hours=PENDING_RETENTION_HOURS)
+            ):
                 del self.records[key]
                 removed += 1
         if removed:

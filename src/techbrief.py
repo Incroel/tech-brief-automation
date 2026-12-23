@@ -16,16 +16,18 @@ This module re-exports the public names so existing imports such as
 keep working. Note: when patching in tests, patch the defining module
 (e.g. ``src.pipeline.generate_ai_caption``), not this shim.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import sys
-import urllib.error  # noqa: F401  (kept for src.techbrief.urllib patch paths)
-from datetime import datetime, timezone
-from pathlib import Path
-import urllib.parse  # noqa: F401
+import urllib.error
+import urllib.parse
 import urllib.request  # noqa: F401
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from .ai import (
     extract_openrouter_content,
@@ -90,17 +92,17 @@ from .state import POLL_STATE_FILE, load_poll_state
 from .utils import clean_text, normalize_url, title_tokens, titles_look_similar
 
 __all__ = [
-    "Story",
     "HistoryIndex",
     "PendingStore",
+    "Story",
     "apply_corroboration_bonuses",
     "build_metrics",
     "can_post_now",
     "classify_region",
     "classify_story",
-    "count_independent_sources",
     "clean_text",
     "collect_stories",
+    "count_independent_sources",
     "download_image",
     "encode_multipart",
     "ensure_hashtags",
@@ -145,18 +147,38 @@ def main() -> int:
     min_hours_between_posts = float(os.getenv("MIN_HOURS_BETWEEN_POSTS", "4"))
     max_posts_per_run = int(os.getenv("MAX_POSTS_PER_RUN", "1"))
     max_ai_candidates = int(os.getenv("MAX_AI_CANDIDATES", "5"))
-    breaking_min_score = int(os.getenv("BREAKING_MIN_SCORE", str(DEFAULT_BREAKING_MIN_SCORE)))
-    breaking_max_age_hours = float(os.getenv("BREAKING_MAX_AGE_HOURS", str(DEFAULT_BREAKING_MAX_AGE_HOURS)))
-    breaking_cooldown_minutes = float(os.getenv("BREAKING_COOLDOWN_MINUTES", str(DEFAULT_BREAKING_COOLDOWN_MINUTES)))
-    breaking_min_independent_sources = int(os.getenv(
-        "BREAKING_MIN_INDEPENDENT_SOURCES", str(DEFAULT_BREAKING_MIN_INDEPENDENT_SOURCES)
-    ))
-    diversity_window = int(os.getenv("CATEGORY_DIVERSITY_WINDOW_POSTS", str(CATEGORY_DIVERSITY_WINDOW_POSTS)))
-    diversity_max_share = float(os.getenv("CATEGORY_DIVERSITY_MAX_SHARE", str(CATEGORY_DIVERSITY_MAX_SHARE)))
-    diversity_penalty = int(os.getenv("CATEGORY_DIVERSITY_PENALTY", str(CATEGORY_DIVERSITY_PENALTY)))
+    breaking_min_score = int(
+        os.getenv("BREAKING_MIN_SCORE", str(DEFAULT_BREAKING_MIN_SCORE))
+    )
+    breaking_max_age_hours = float(
+        os.getenv("BREAKING_MAX_AGE_HOURS", str(DEFAULT_BREAKING_MAX_AGE_HOURS))
+    )
+    breaking_cooldown_minutes = float(
+        os.getenv("BREAKING_COOLDOWN_MINUTES", str(DEFAULT_BREAKING_COOLDOWN_MINUTES))
+    )
+    breaking_min_independent_sources = int(
+        os.getenv(
+            "BREAKING_MIN_INDEPENDENT_SOURCES",
+            str(DEFAULT_BREAKING_MIN_INDEPENDENT_SOURCES),
+        )
+    )
+    diversity_window = int(
+        os.getenv(
+            "CATEGORY_DIVERSITY_WINDOW_POSTS", str(CATEGORY_DIVERSITY_WINDOW_POSTS)
+        )
+    )
+    diversity_max_share = float(
+        os.getenv("CATEGORY_DIVERSITY_MAX_SHARE", str(CATEGORY_DIVERSITY_MAX_SHARE))
+    )
+    diversity_penalty = int(
+        os.getenv("CATEGORY_DIVERSITY_PENALTY", str(CATEGORY_DIVERSITY_PENALTY))
+    )
     page_id = os.getenv("FB_PAGE_ID", "").strip()
     fb_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
-    graph_version = os.getenv("FB_GRAPH_VERSION", DEFAULT_GRAPH_VERSION).strip() or DEFAULT_GRAPH_VERSION
+    graph_version = (
+        os.getenv("FB_GRAPH_VERSION", DEFAULT_GRAPH_VERSION).strip()
+        or DEFAULT_GRAPH_VERSION
+    )
     story_mode = (os.getenv("FB_STORY_MODE", "all") or "all").strip().lower()
     if story_mode not in {"all", "breaking", "off"}:
         story_mode = "all"
@@ -171,9 +193,11 @@ def main() -> int:
     poll_state = load_poll_state(poll_state_path) if incremental else None
     pending_store = PendingStore(pending_path) if pending_enabled else None
     source_filter_raw = os.getenv("SOURCE_FILTER", "").strip()
-    source_filter = [s.strip() for s in source_filter_raw.split(",") if s.strip()] or None
+    source_filter = [
+        s.strip() for s in source_filter_raw.split(",") if s.strip()
+    ] or None
     history = load_history()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     run_id = os.getenv("GITHUB_RUN_ID", "") or f"local-{now.timestamp()}"
 
     def _write_metrics() -> None:
@@ -196,7 +220,7 @@ def main() -> int:
             if pending_store.dirty:
                 pending_store.save()
 
-    select_kwargs = dict(
+    select_kwargs: dict[str, Any] = dict(
         min_post_score=min_post_score,
         min_hours_between_posts=min_hours_between_posts,
         max_posts_per_run=max_posts_per_run,
@@ -218,18 +242,28 @@ def main() -> int:
     )
 
     if publish_pending_mode:
-        pool = [record_to_story(r) for r in pending_store.pending_records()] if pending_store else []
+        pool = (
+            [record_to_story(r) for r in pending_store.pending_records()]
+            if pending_store
+            else []
+        )
         stories = pool
         feed_status: list[dict] = []
-        evaluated, run_summary = select_and_publish(stories=pool, history=history, auto_post=auto_post, **select_kwargs)
+        evaluated, run_summary = select_and_publish(
+            stories=pool, history=history, auto_post=auto_post, **select_kwargs
+        )
         if run_summary["posts_published"] > 0:
             save_history(history)
         _save_pending()
         write_outputs(evaluated, feed_status, maximum, run_summary=run_summary)
         _write_metrics()
-        print(f"Publish-pending: pool={len(pool)} published={run_summary['posts_published']} pending={run_summary.get('pending_candidates')} ai_cache_hits={run_summary.get('ai_cache_hits')}")
+        print(
+            f"Publish-pending: pool={len(pool)} published={run_summary['posts_published']} pending={run_summary.get('pending_candidates')} ai_cache_hits={run_summary.get('ai_cache_hits')}"
+        )
         for story in evaluated:
-            print(f"[CANDIDATE score={story.score}] {story.title} -> ai={story.ai_status}, post={story.post_status}")
+            print(
+                f"[CANDIDATE score={story.score}] {story.title} -> ai={story.ai_status}, post={story.post_status}"
+            )
         return 0
 
     stories, feed_status = collect_stories(
@@ -250,7 +284,9 @@ def main() -> int:
             pool.sort(key=lambda s: -s.score)
             for story in pool:
                 breaking, reason = is_breaking_story(
-                    story, pool, now,
+                    story,
+                    pool,
+                    now,
                     min_score=breaking_min_score,
                     max_age_hours=breaking_max_age_hours,
                     min_independent_sources=breaking_min_independent_sources,
@@ -266,7 +302,9 @@ def main() -> int:
             "posts_published": 0,
             "breaking_evaluated": breaking_count,
             "cooldown_status": "discovery_only",
-            "ai_cache_hits": pending_store.stats.get("ai_cache_hits", 0) if pending_store else 0,
+            "ai_cache_hits": pending_store.stats.get("ai_cache_hits", 0)
+            if pending_store
+            else 0,
             "pending_candidates": pending_store.pending_count() if pending_store else 0,
         }
         write_outputs(pool, feed_status, maximum, run_summary=run_summary)
@@ -280,10 +318,18 @@ def main() -> int:
         unchanged = sum(1 for item in feed_status if item["status"] == "unchanged")
         skipped = sum(1 for item in feed_status if item["status"] == "skipped_not_due")
         failed = sum(1 for item in feed_status if item["status"] == "error")
-        print(f"Discovery: ok={successful} unchanged={unchanged} skipped_not_due={skipped} failed={failed}")
-        print(f"Stories collected: {len(stories)}; fresh: {len(fresh)}; pending: {run_summary['pending_candidates']}; breaking: {breaking_count}")
+        print(
+            f"Discovery: ok={successful} unchanged={unchanged} skipped_not_due={skipped} failed={failed}"
+        )
+        print(
+            f"Stories collected: {len(stories)}; fresh: {len(fresh)}; pending: {run_summary['pending_candidates']}; breaking: {breaking_count}"
+        )
         for item in feed_status:
-            detail = item.get("error", "") if item["status"] == "error" else item.get("stories_added", "")
+            detail = (
+                item.get("error", "")
+                if item["status"] == "error"
+                else item.get("stories_added", "")
+            )
             print(f"[{item['status'].upper()}] {item['url']} - {detail}")
         for story in pool[:5]:
             print(f"[PENDING score={story.score}] {story.title}")
@@ -311,10 +357,16 @@ def main() -> int:
         f"evaluated: {len(evaluated)}; published: {run_summary['posts_published']}"
     )
     for item in feed_status:
-        detail = item.get("error", "") if item["status"] == "error" else item.get("stories_added", "")
+        detail = (
+            item.get("error", "")
+            if item["status"] == "error"
+            else item.get("stories_added", "")
+        )
         print(f"[{item['status'].upper()}] {item['url']} - {detail}")
     for story in evaluated:
-        print(f"[CANDIDATE score={story.score}] {story.title} -> ai={story.ai_status}, post={story.post_status}")
+        print(
+            f"[CANDIDATE score={story.score}] {story.title} -> ai={story.ai_status}, post={story.post_status}"
+        )
 
     if not stories and not publish_pending_mode:
         print("No stories collected. Check feed_status.json and feeds.txt.")

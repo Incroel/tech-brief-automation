@@ -1,4 +1,5 @@
 """Text and URL helpers shared by every stage."""
+
 from __future__ import annotations
 
 import difflib
@@ -25,16 +26,19 @@ def normalize_url(url: str) -> str:
     filtered_query = [
         (key, val)
         for key, val in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-        if not key.lower().startswith("utm_") and key.lower() not in TRACKING_QUERY_PARAMS
+        if not key.lower().startswith("utm_")
+        and key.lower() not in TRACKING_QUERY_PARAMS
     ]
     path = parsed.path.rstrip("/") or "/"
-    return urllib.parse.urlunsplit((
-        parsed.scheme.lower(),
-        parsed.netloc.lower(),
-        path,
-        urllib.parse.urlencode(filtered_query),
-        "",
-    ))
+    return urllib.parse.urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            path,
+            urllib.parse.urlencode(filtered_query),
+            "",
+        )
+    )
 
 
 def _norm_title(title: str) -> str:
@@ -50,7 +54,9 @@ def _tokens_from_norm(norm: str) -> set[str]:
     return {w for w in norm.split() if len(w) > 1 and w not in TITLE_STOPWORDS}
 
 
-def _similar_from_parts(norm_a: str, tokens_a: set[str], norm_b: str, tokens_b: set[str]) -> bool:
+def _similar_from_parts(
+    norm_a: str, tokens_a: set[str], norm_b: str, tokens_b: set[str]
+) -> bool:
     if not norm_a or not norm_b:
         return False
     if norm_a == norm_b:
@@ -62,7 +68,11 @@ def _similar_from_parts(norm_a: str, tokens_a: set[str], norm_b: str, tokens_b: 
             return True
     # Length upper bound: ratio = 2*M/(len_a+len_b) and M <= min(len_a, len_b),
     # so when the bound is < 0.78 the expensive SequenceMatcher cannot match.
-    shortest, longest = (len(norm_a), len(norm_b)) if len(norm_a) <= len(norm_b) else (len(norm_b), len(norm_a))
+    shortest, longest = (
+        (len(norm_a), len(norm_b))
+        if len(norm_a) <= len(norm_b)
+        else (len(norm_b), len(norm_a))
+    )
     if 2 * shortest / (shortest + longest) < 0.78:
         return False
     return difflib.SequenceMatcher(None, norm_a, norm_b).ratio() >= 0.78
