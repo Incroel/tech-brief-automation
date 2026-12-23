@@ -1772,7 +1772,6 @@ class TechBriefTests(unittest.TestCase):
             ],
         )
 
-
     def test_story_image_bytes_skips_reused_url_and_hash(self):
         banner_bytes = b"\xff\xd8\xff\xe0technode-banner"
         unique_bytes = b"\xff\xd8\xff\xe0unique-article-photo"
@@ -1824,9 +1823,7 @@ class TechBriefTests(unittest.TestCase):
                 return_value=(banner_bytes, "image/jpeg"),
             ),
         ):
-            data2, ctype2 = story_image_bytes(
-                story2, used_image_hashes={banner_hash}
-            )
+            data2, ctype2 = story_image_bytes(story2, used_image_hashes={banner_hash})
         self.assertIsNone(data2)
         self.assertIsNone(ctype2)
         self.assertEqual(story2.image_hash, "")
@@ -1887,11 +1884,14 @@ class TechBriefTests(unittest.TestCase):
             )
 
         self.assertEqual(summary["posts_published"], 1)
-        self.assertIn("https://img.example/banner.jpg", seen_args["fb"]["used_image_urls"])
+        self.assertIn(
+            "https://img.example/banner.jpg", seen_args["fb"]["used_image_urls"]
+        )
         self.assertIn("deadbeef", seen_args["fb"]["used_image_hashes"])
-        self.assertEqual(history["posts"][-1]["image_url"], "https://img.example/chip.jpg")
+        self.assertEqual(
+            history["posts"][-1]["image_url"], "https://img.example/chip.jpg"
+        )
         self.assertEqual(history["posts"][-1]["image_hash"], "cafebabe")
-
 
     def test_render_story_card_outputs_vertical_jpeg(self):
         import io

@@ -58,9 +58,7 @@ def load_history(path: Path = HISTORY_FILE, retention_days: int = 14) -> dict[st
 
 
 def save_history(history: dict[str, Any], path: Path = HISTORY_FILE) -> None:
-    atomic_write_text(
-        path, json.dumps(history, indent=2, ensure_ascii=False) + "\n"
-    )
+    atomic_write_text(path, json.dumps(history, indent=2, ensure_ascii=False) + "\n")
 
 
 class HistoryIndex:

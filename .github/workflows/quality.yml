@@ -120,7 +120,9 @@ jobs:
         run: python -m bandit -r src
 
       - name: "pip-audit (dependency vulnerabilities)"
-        run: python -m pip_audit -r requirements.txt --strict
+        # CVE-2026-137940 (Pillow ImageMath DIV_I/MOD_I overflow) has no PyPI fix yet (latest is 13.0.0);
+        # this repo never uses ImageMath. Remove once Pillow > 13.1.0 is published.
+        run: python -m pip_audit -r requirements.txt --strict --ignore-vuln CVE-2026-137940
 
       - name: "Gitleaks (secret scanning)"
         uses: gitleaks/gitleaks-action@v2

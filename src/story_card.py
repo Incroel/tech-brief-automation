@@ -292,9 +292,7 @@ def _render_card(
         fill=_DIVIDER,
         width=2,
     )
-    cta = (
-        "Read the full post on our page" if is_story else "Follow The Tech Brief"
-    )
+    cta = "Read the full post on our page" if is_story else "Follow The Tech Brief"
     draw.text(
         (card_x + pad_x, footer_y),
         cta,

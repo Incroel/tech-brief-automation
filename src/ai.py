@@ -157,11 +157,7 @@ RSS summary: {story.summary}
                 finally:
                     exc.close()
                 errors.append(f"HTTP {exc.code} ({model}): {detail}")
-                if (
-                    is_last_model
-                    and exc.code in {429, 502, 503, 504}
-                    and attempt == 0
-                ):
+                if is_last_model and exc.code in {429, 502, 503, 504} and attempt == 0:
                     time.sleep(2)
                     continue
                 if exc.code in {404, 429, 500, 502, 503, 504}:

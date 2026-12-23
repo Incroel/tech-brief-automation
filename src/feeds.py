@@ -350,11 +350,11 @@ def _collect_one_feed(
                     poll_info.update(
                         {
                             "outcome": "unchanged",
-                            "etag": etag_304
-                            or (state_entry or {}).get("etag"),
-                            "modified": mod_304
-                            or (state_entry or {}).get("modified"),
-                            "feed_title": str((state_entry or {}).get("feed_title", "")),
+                            "etag": etag_304 or (state_entry or {}).get("etag"),
+                            "modified": mod_304 or (state_entry or {}).get("modified"),
+                            "feed_title": str(
+                                (state_entry or {}).get("feed_title", "")
+                            ),
                         }
                     )
                     return (
