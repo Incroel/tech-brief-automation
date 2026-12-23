@@ -1936,7 +1936,6 @@ class TechBriefTests(unittest.TestCase):
         with Image.open(io.BytesIO(feed_bytes)) as img3:
             self.assertEqual(img3.size, (FEED_WIDTH, FEED_HEIGHT))
 
-
     def test_publish_multi_photo_uses_attached_media(self):
         story = Story(
             "Launch event roundup",
@@ -1982,15 +1981,9 @@ class TechBriefTests(unittest.TestCase):
         feed_req = post_requests[3]
         self.assertTrue(feed_req.full_url.endswith("/feed"))
         form = urllib.parse.parse_qs(feed_req.data.decode("utf-8"))
-        self.assertEqual(
-            json.loads(form["attached_media[0]"][0]), {"media_fbid": "m1"}
-        )
-        self.assertEqual(
-            json.loads(form["attached_media[1]"][0]), {"media_fbid": "m2"}
-        )
-        self.assertEqual(
-            json.loads(form["attached_media[2]"][0]), {"media_fbid": "m3"}
-        )
+        self.assertEqual(json.loads(form["attached_media[0]"][0]), {"media_fbid": "m1"})
+        self.assertEqual(json.loads(form["attached_media[1]"][0]), {"media_fbid": "m2"})
+        self.assertEqual(json.loads(form["attached_media[2]"][0]), {"media_fbid": "m3"})
 
 
 if __name__ == "__main__":
