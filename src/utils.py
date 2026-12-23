@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import difflib
 import html
+import os
 import re
+import tempfile
 import urllib.parse
+from pathlib import Path
 
 from .config import TITLE_STOPWORDS, TRACKING_QUERY_PARAMS
 
@@ -84,3 +87,21 @@ def titles_look_similar(title_a: str, title_b: str) -> bool:
     return _similar_from_parts(
         norm_a, _tokens_from_norm(norm_a), norm_b, _tokens_from_norm(norm_b)
     )
+
+
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+    """Write text atomically via a same-directory temp file + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            handle.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise

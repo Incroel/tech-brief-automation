@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import socket
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -327,18 +327,57 @@ def _collect_one_feed(
         if parse_fn is None:
             import feedparser
 
-            parse_fn = feedparser.parse
-        # NOTE: feedparser.parse has no timeout kwarg (6.0.11); fetch timeouts
-        # are bounded via socket.setdefaulttimeout in collect_stories.
-        kwargs: dict[str, Any] = {
-            "request_headers": {"User-Agent": "TheTechBriefBot/1.0"},
-        }
-        if state_entry:
-            if state_entry.get("etag"):
-                kwargs["etag"] = state_entry["etag"]
-            if state_entry.get("modified"):
-                kwargs["modified"] = state_entry["modified"]
-        parsed = parse_fn(url, **kwargs)
+            if urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
+                raise ValueError(f"Unsupported feed URL scheme: {url}")
+            headers = {"User-Agent": "TheTechBriefBot/1.0"}
+            if state_entry:
+                if state_entry.get("etag"):
+                    headers["If-None-Match"] = str(state_entry["etag"])
+                if state_entry.get("modified"):
+                    headers["If-Modified-Since"] = str(state_entry["modified"])
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+                    raw_feed = resp.read()
+                    resp_headers = resp.headers
+                parsed = feedparser.parse(raw_feed, response_headers=dict(resp_headers))
+                parsed.headers = resp_headers
+            except urllib.error.HTTPError as http_exc:
+                if http_exc.code == 304:
+                    etag_304 = _header_value(http_exc.headers, "ETag")
+                    mod_304 = _header_value(http_exc.headers, "Last-Modified")
+                    http_exc.close()
+                    poll_info.update(
+                        {
+                            "outcome": "unchanged",
+                            "etag": etag_304
+                            or (state_entry or {}).get("etag"),
+                            "modified": mod_304
+                            or (state_entry or {}).get("modified"),
+                            "feed_title": str((state_entry or {}).get("feed_title", "")),
+                        }
+                    )
+                    return (
+                        {
+                            "url": url,
+                            "status": "unchanged",
+                            "stories_added": 0,
+                            "feed_title": poll_info["feed_title"],
+                        },
+                        [],
+                        poll_info,
+                    )
+                raise
+        else:
+            kwargs: dict[str, Any] = {
+                "request_headers": {"User-Agent": "TheTechBriefBot/1.0"},
+            }
+            if state_entry:
+                if state_entry.get("etag"):
+                    kwargs["etag"] = state_entry["etag"]
+                if state_entry.get("modified"):
+                    kwargs["modified"] = state_entry["modified"]
+            parsed = parse_fn(url, **kwargs)
         feed_title = clean_text(parsed.feed.get("title", ""))
         etag = getattr(parsed, "etag", None) or _header_value(
             getattr(parsed, "headers", None), "ETag"
@@ -715,10 +754,6 @@ def collect_stories(
         ) from exc
     now = datetime.now(UTC)
     cutoff = now - timedelta(hours=lookback_hours)
-    try:
-        socket.setdefaulttimeout(15)
-    except (OSError, ValueError):
-        pass
     all_feed_urls = load_feeds()
     filter_set = {u.strip() for u in source_filter} if source_filter else None
     if filter_set is not None:
@@ -794,7 +829,14 @@ def collect_stories(
 
     # Model-discovery sources (Hugging Face, OpenRouter): same dedup/sort
     # treatment as RSS stories; failures degrade to an error feed_status entry.
-    for collector in (_collect_huggingface, _collect_openrouter):
+    # When source_filter is set, only query the discovery sources requested.
+    discovery_collectors = [
+        ("huggingface", _collect_huggingface),
+        ("openrouter", _collect_openrouter),
+    ]
+    for key, collector in discovery_collectors:
+        if filter_set is not None and key not in filter_set:
+            continue
         result, discovery_stories = collector(now, cutoff)
         added = 0
         for story in discovery_stories:

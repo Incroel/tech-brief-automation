@@ -14,6 +14,7 @@ class Story:
     summary: str
     score: int
     image_url: str | None = None
+    image_hash: str = ""
     ai_caption: str | None = None
     ai_status: str = "not_requested"
     ai_reason: str | None = None

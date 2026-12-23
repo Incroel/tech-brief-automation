@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import ROOT
+from .utils import atomic_write_text
 
 POLL_STATE_FILE = ROOT / "data" / "poll_state.json"
 
@@ -150,8 +151,7 @@ def load_poll_state(path: Path = POLL_STATE_FILE) -> dict[str, dict[str, Any]]:
 def save_poll_state(
     state: dict[str, dict[str, Any]], path: Path = POLL_STATE_FILE
 ) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    atomic_write_text(
+        path,
         json.dumps(state, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        encoding="utf-8",
     )

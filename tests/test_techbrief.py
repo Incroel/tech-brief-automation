@@ -11,7 +11,12 @@ from unittest.mock import patch
 from src.feeds import _collect_one_feed, _filter_hf_models, _filter_openrouter_models
 from src.metrics import build_metrics, percentile
 from src.pending import PendingStore, content_hash
-from src.publisher import publish_photo_story, should_publish_story
+from src.publisher import (
+    image_sha256,
+    publish_photo_story,
+    should_publish_story,
+    story_image_bytes,
+)
 from src.state import (
     is_due,
     load_poll_state,
@@ -1271,14 +1276,13 @@ class TechBriefTests(unittest.TestCase):
             return _FakeHTTPResponse({"id": "123_456"})
 
         with (
-            patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
+            patch.dict(os.environ, {"FB_POST_MODE": "link"}),
             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
             ok, post_id, status = publish_to_facebook(approved, "123", "system-token")
 
         self.assertTrue(ok)
         self.assertEqual(post_id, "123_456")
-        # No usable image anywhere -> falls back to the link post.
         self.assertEqual(status, "published_link")
         post_requests = [r for r in captured_requests if r.get_method() == "POST"]
         self.assertEqual(len(post_requests), 1)
@@ -1586,7 +1590,7 @@ class TechBriefTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
-            patch("src.publisher.story_image_bytes", return_value=(None, None)),
+            patch("src.publisher.render_feed_card", return_value=(None, None)),
             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
             ok, _post_id, status = publish_to_facebook(story, "123", "system-token")
@@ -1767,6 +1771,169 @@ class TechBriefTests(unittest.TestCase):
                 "https://openrouter.ai/api/v1/chat/completions",
             ],
         )
+
+
+    def test_story_image_bytes_skips_reused_url_and_hash(self):
+        banner_bytes = b"\xff\xd8\xff\xe0technode-banner"
+        unique_bytes = b"\xff\xd8\xff\xe0unique-article-photo"
+        banner_hash = image_sha256(banner_bytes)
+
+        # 1. Reused URL skips downloading the feed image and falls back to og:image.
+        story = Story(
+            "TechNode news",
+            "https://technode.com/article-2",
+            "TechNode",
+            "2026-12-23T10:00:00+00:00",
+            "Sum",
+            20,
+            image_url="https://technode.com/banner.jpg?utm_source=rss",
+        )
+        with (
+            patch(
+                "src.publisher.fetch_og_image",
+                return_value="https://technode.com/unique.jpg",
+            ),
+            patch(
+                "src.publisher.download_image",
+                return_value=(unique_bytes, "image/jpeg"),
+            ) as mock_dl,
+        ):
+            data, ctype = story_image_bytes(
+                story, used_image_urls={"https://technode.com/banner.jpg"}
+            )
+        self.assertEqual(data, unique_bytes)
+        self.assertEqual(ctype, "image/jpeg")
+        self.assertEqual(story.image_url, "https://technode.com/unique.jpg")
+        self.assertEqual(story.image_hash, image_sha256(unique_bytes))
+        mock_dl.assert_called_once_with("https://technode.com/unique.jpg")
+
+        # 2. Same bytes from a different URL are rejected by SHA-256 hash.
+        story2 = Story(
+            "TechNode news 2",
+            "https://technode.com/article-3",
+            "TechNode",
+            "2026-12-23T11:00:00+00:00",
+            "Sum",
+            20,
+            image_url="https://technode.com/banner-copy.jpg",
+        )
+        with (
+            patch("src.publisher.fetch_og_image", return_value=None),
+            patch(
+                "src.publisher.download_image",
+                return_value=(banner_bytes, "image/jpeg"),
+            ),
+        ):
+            data2, ctype2 = story_image_bytes(
+                story2, used_image_hashes={banner_hash}
+            )
+        self.assertIsNone(data2)
+        self.assertIsNone(ctype2)
+        self.assertEqual(story2.image_hash, "")
+
+    def test_pipeline_records_image_key_and_passes_dedup_sets(self):
+        story = Story(
+            "New chip launched",
+            "https://a.example/chip",
+            "Src",
+            "2026-12-23T10:00:00+00:00",
+            "Specs",
+            20,
+            image_url="https://img.example/chip.jpg",
+        )
+        history = {
+            "last_posted_at": None,
+            "posts": [
+                {
+                    "url": "https://a.example/old",
+                    "title": "Old unrelated story",
+                    "source": "Other",
+                    "image_url": "https://img.example/banner.jpg",
+                    "image_hash": "deadbeef",
+                }
+            ],
+        }
+        seen_args: dict = {}
+
+        def fake_fb(s, *args, **kwargs):
+            seen_args["fb"] = kwargs
+            s.image_hash = "cafebabe"
+            return True, "123_1", "published_photo"
+
+        def fake_story(s, *args, **kwargs):
+            seen_args["story"] = kwargs
+            return True, "story_1", "published_story"
+
+        with (
+            patch(
+                "src.pipeline.generate_ai_caption",
+                return_value=("Caption.", "approved", "ok"),
+            ),
+            patch("src.pipeline.publish_to_facebook", side_effect=fake_fb),
+            patch("src.pipeline.publish_photo_story", side_effect=fake_story),
+        ):
+            _, summary = select_and_publish(
+                stories=[story],
+                history=history,
+                auto_post=True,
+                min_post_score=6,
+                min_hours_between_posts=4,
+                max_posts_per_run=1,
+                max_ai_candidates=5,
+                page_id="123",
+                fb_token="tok",
+                graph_version="v21.0",
+                story_mode="all",
+            )
+
+        self.assertEqual(summary["posts_published"], 1)
+        self.assertIn("https://img.example/banner.jpg", seen_args["fb"]["used_image_urls"])
+        self.assertIn("deadbeef", seen_args["fb"]["used_image_hashes"])
+        self.assertEqual(history["posts"][-1]["image_url"], "https://img.example/chip.jpg")
+        self.assertEqual(history["posts"][-1]["image_hash"], "cafebabe")
+
+
+    def test_render_story_card_outputs_vertical_jpeg(self):
+        import io
+
+        from PIL import Image
+
+        from src.story_card import (
+            CARD_HEIGHT,
+            CARD_WIDTH,
+            FEED_HEIGHT,
+            FEED_WIDTH,
+            render_feed_card,
+            render_story_card,
+        )
+
+        story = Story(
+            "Google launches Gemini 4 for everyday work and autonomous agents",
+            "https://a.example/gemini-4",
+            "The Verge",
+            "2026-12-23T10:00:00+00:00",
+            "The new model brings faster reasoning, lower latency, and native tool calling across workspace apps.",
+            30,
+        )
+        # Without photo
+        card_bytes, ctype = render_story_card(story, None)
+        self.assertEqual(ctype, "image/jpeg")
+        with Image.open(io.BytesIO(card_bytes)) as img:
+            self.assertEqual(img.size, (CARD_WIDTH, CARD_HEIGHT))
+
+        # With photo
+        photo_buf = io.BytesIO()
+        Image.new("RGB", (1200, 630), (30, 120, 220)).save(photo_buf, format="JPEG")
+        card_with_photo, ctype2 = render_story_card(story, photo_buf.getvalue())
+        self.assertEqual(ctype2, "image/jpeg")
+        with Image.open(io.BytesIO(card_with_photo)) as img2:
+            self.assertEqual(img2.size, (CARD_WIDTH, CARD_HEIGHT))
+
+        # Feed card (1080x1080, no third-party image)
+        feed_bytes, feed_ctype = render_feed_card(story)
+        self.assertEqual(feed_ctype, "image/jpeg")
+        with Image.open(io.BytesIO(feed_bytes)) as img3:
+            self.assertEqual(img3.size, (FEED_WIDTH, FEED_HEIGHT))
 
 
 if __name__ == "__main__":

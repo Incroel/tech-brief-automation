@@ -17,7 +17,7 @@ from .config import (
     DEFAULT_BREAKING_MIN_INDEPENDENT_SOURCES,
     DEFAULT_BREAKING_MIN_SCORE,
 )
-from .history import HistoryIndex, can_post_now, is_breaking_story
+from .history import HistoryIndex, can_post_now, is_breaking_story, recent_image_keys
 from .models import Story
 from .pending import PendingStore
 from .publisher import publish_photo_story, publish_to_facebook, should_publish_story
@@ -119,6 +119,7 @@ def select_and_publish(
         history, now, breaking_cooldown_minutes / 60
     )
     seen = HistoryIndex(history)
+    used_image_urls, used_image_hashes = recent_image_keys(history)
     fresh_candidates = [story for story in stories if not seen.is_duplicate(story)]
     if pending_store is not None:
         merged = pending_store.upsert_stories(fresh_candidates, now, pending_min_score)
@@ -211,16 +212,28 @@ def select_and_publish(
             story.post_status = "skipped_already_claimed"
         else:
             ok, post_id, fb_status = publish_to_facebook(
-                story, page_id, fb_token, graph_version
+                story,
+                page_id,
+                fb_token,
+                graph_version,
+                used_image_urls=used_image_urls,
+                used_image_hashes=used_image_hashes,
             )
             story.post_status = fb_status
             story.post_id = post_id
             if ok:
                 posts_made += 1
-                if should_publish_story(story_mode, breaking, story.image_url):
+                if should_publish_story(
+                    story_mode, breaking, story.image_url or "branded_card"
+                ):
                     try:
                         story_ok, story_id, story_status = publish_photo_story(
-                            story, page_id, fb_token, graph_version
+                            story,
+                            page_id,
+                            fb_token,
+                            graph_version,
+                            used_image_urls=used_image_urls,
+                            used_image_hashes=used_image_hashes,
                         )
                     except (
                         Exception
@@ -240,6 +253,16 @@ def select_and_publish(
                     story.story_status = "skipped_no_image"
                 posted_at = datetime.now(UTC).isoformat()
                 history["last_posted_at"] = posted_at
+                recorded_image_url = (
+                    story.image_url
+                    if fb_status == "published_photo"
+                    or story.story_status == "published_story"
+                    else None
+                )
+                if recorded_image_url:
+                    used_image_urls.add(normalize_url(recorded_image_url))
+                if story.image_hash:
+                    used_image_hashes.add(story.image_hash)
                 history.setdefault("posts", []).append(
                     {
                         "url": story.link,
@@ -250,6 +273,8 @@ def select_and_publish(
                         "post_id": post_id,
                         "story_post_id": story.story_post_id,
                         "story_status": story.story_status,
+                        "image_url": recorded_image_url,
+                        "image_hash": story.image_hash,
                         "category": _ensure_category(story),
                         "categories": story.categories,
                         "region": story.region,

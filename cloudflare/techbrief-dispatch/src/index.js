@@ -368,6 +368,20 @@ async function monitorModels(env, nowMs) {
 // GitHub dispatch (coalesced; pending changes persisted in D1 meta)
 // ---------------------------------------------------------------------------
 
+function packSourcesInput(sources, maxLen = 900) {
+  const packed = [];
+  let length = 0;
+  for (const raw of sources || []) {
+    const item = String(raw || "").trim();
+    if (!item) continue;
+    const added = packed.length ? item.length + 1 : item.length;
+    if (length + added > maxLen) break;
+    packed.push(item);
+    length += added;
+  }
+  return packed.join(",");
+}
+
 async function dispatchWorkflow(cfg, sources, publishRegular) {
   const url = `${GH_API}/repos/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`;
   const res = await fetch(url, {
@@ -376,7 +390,7 @@ async function dispatchWorkflow(cfg, sources, publishRegular) {
     body: JSON.stringify({
       ref: cfg.ref,
       inputs: {
-        sources: (sources || []).join(",").slice(0, 900),
+        sources: packSourcesInput(sources, 900),
         auto_post: "default",
         publish_regular: publishRegular ? "true" : "false",
       },
