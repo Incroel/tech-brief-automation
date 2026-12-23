@@ -97,7 +97,7 @@ jobs:
             data/poll_state.json
             data/pending_candidates.json
             data/posted_history.json
-          key: ${{ steps.statecache.outputs.cache-primary-key }}
+          key: techbrief-state-${{ github.run_id }}-disc
 
       - name: "Discovery summary"
         if: always()

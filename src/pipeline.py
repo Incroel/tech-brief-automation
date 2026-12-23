@@ -1,8 +1,9 @@
 """Selection + publishing orchestration (AI gate, cooldowns, breaking lane)."""
+
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from .ai import fallback_caption, generate_ai_caption
@@ -25,7 +26,9 @@ from .utils import normalize_url
 
 def _ensure_category(story: Story) -> str:
     if not story.category:
-        primary, secondary = classify_story(story.title, summary=story.summary, source=story.source)
+        primary, secondary = classify_story(
+            story.title, summary=story.summary, source=story.source
+        )
         story.category = primary
         story.categories = [primary, *secondary]
     return story.category
@@ -38,9 +41,12 @@ def _recent_category_counts(history: dict[str, Any], window: int) -> Counter:
     for post in history.get("posts", [])[-window:]:
         if not isinstance(post, dict):
             continue
-        category = post.get("category") or classify_story(
-            str(post.get("title", "")), source=str(post.get("source", ""))
-        )[0]
+        category = (
+            post.get("category")
+            or classify_story(
+                str(post.get("title", "")), source=str(post.get("source", ""))
+            )[0]
+        )
         counts[category] += 1
     return counts
 
@@ -70,7 +76,9 @@ def _diversity_adjusted_order(
             # is_breaking_story short-circuits cheaply on age/score before any
             # corroboration counting, so this stays fast on large batches.
             breaking, _ = is_breaking_story(
-                story, candidates, now,
+                story,
+                candidates,
+                now,
                 min_score=breaking_min_score,
                 max_age_hours=breaking_max_age_hours,
                 min_independent_sources=breaking_min_independent_sources,
@@ -105,7 +113,7 @@ def select_and_publish(
     story_mode: str = "all",
     run_id: str = "",
 ) -> tuple[list[Story], dict[str, Any]]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cooldown_ok, cooldown_reason = can_post_now(history, now, min_hours_between_posts)
     breaking_cooldown_ok, breaking_cooldown_reason = can_post_now(
         history, now, breaking_cooldown_minutes / 60
@@ -116,7 +124,9 @@ def select_and_publish(
         merged = pending_store.upsert_stories(fresh_candidates, now, pending_min_score)
         fresh_candidates = [story for story in merged if not seen.is_duplicate(story)]
     evaluation_order = _diversity_adjusted_order(
-        fresh_candidates, history, now,
+        fresh_candidates,
+        history,
+        now,
         breaking_min_score=breaking_min_score,
         breaking_max_age_hours=breaking_max_age_hours,
         breaking_min_independent_sources=breaking_min_independent_sources,
@@ -139,7 +149,9 @@ def select_and_publish(
                 evaluated.append(story)
                 continue
             breaking, breaking_reason = is_breaking_story(
-                story, fresh_candidates, now,
+                story,
+                fresh_candidates,
+                now,
                 min_score=breaking_min_score,
                 max_age_hours=breaking_max_age_hours,
                 min_independent_sources=breaking_min_independent_sources,
@@ -155,7 +167,9 @@ def select_and_publish(
                 evaluated.append(story)
                 continue
             if story.score < min_post_score:
-                story.post_status = f"skipped_low_score ({story.score} < {min_post_score})"
+                story.post_status = (
+                    f"skipped_low_score ({story.score} < {min_post_score})"
+                )
                 evaluated.append(story)
                 continue
             if story.published == "Unknown":
@@ -163,7 +177,10 @@ def select_and_publish(
                 evaluated.append(story)
                 continue
 
-        cached = pending_store.cached_ai_result(story) if pending_store is not None else None
+        caption: str | None = None
+        cached = (
+            pending_store.cached_ai_result(story) if pending_store is not None else None
+        )
         if cached is not None:
             caption, ai_status, ai_reason, _evaluated_at = cached
             if pending_store is not None:
@@ -173,10 +190,14 @@ def select_and_publish(
         else:
             caption, ai_status, ai_reason = generate_ai_caption(story)
             if pending_store is not None:
-                pending_store.mark_ai_evaluated(story, ai_status, ai_reason, caption, now)
+                pending_store.mark_ai_evaluated(
+                    story, ai_status, ai_reason, caption, now
+                )
         story.ai_caption = caption or fallback_caption(story)
         story.ai_status = ai_status
-        story.ai_reason = f"{breaking_reason}: {ai_reason}" if breaking_reason else ai_reason
+        story.ai_reason = (
+            f"{breaking_reason}: {ai_reason}" if breaking_reason else ai_reason
+        )
 
         if not auto_post:
             story.post_status = "dry_run_auto_post_disabled"
@@ -189,7 +210,9 @@ def select_and_publish(
         ):
             story.post_status = "skipped_already_claimed"
         else:
-            ok, post_id, fb_status = publish_to_facebook(story, page_id, fb_token, graph_version)
+            ok, post_id, fb_status = publish_to_facebook(
+                story, page_id, fb_token, graph_version
+            )
             story.post_status = fb_status
             story.post_id = post_id
             if ok:
@@ -199,7 +222,9 @@ def select_and_publish(
                         story_ok, story_id, story_status = publish_photo_story(
                             story, page_id, fb_token, graph_version
                         )
-                    except Exception as exc:  # story failure must never fail the feed post
+                    except (
+                        Exception
+                    ) as exc:  # story failure must never fail the feed post
                         story_ok, story_id, story_status = (
                             False,
                             None,
@@ -209,27 +234,31 @@ def select_and_publish(
                     story.story_post_id = story_id
                     if story_ok:
                         stories_made += 1
-                elif (story_mode or "all").strip().lower() != "off" and not story.image_url:
+                elif (
+                    story_mode or "all"
+                ).strip().lower() != "off" and not story.image_url:
                     story.story_status = "skipped_no_image"
-                posted_at = datetime.now(timezone.utc).isoformat()
+                posted_at = datetime.now(UTC).isoformat()
                 history["last_posted_at"] = posted_at
-                history.setdefault("posts", []).append({
-                    "url": story.link,
-                    "normalized_url": normalize_url(story.link),
-                    "title": story.title,
-                    "source": story.source,
-                    "posted_at": posted_at,
-                    "post_id": post_id,
-                    "story_post_id": story.story_post_id,
-                    "story_status": story.story_status,
-                    "category": _ensure_category(story),
-                    "categories": story.categories,
-                    "region": story.region,
-                    "published_at": story.published,
-                    "first_seen_at": story.first_seen_at,
-                    "corroborated_at": story.corroborated_at,
-                    "ai_evaluated_at": story.ai_evaluated_at,
-                })
+                history.setdefault("posts", []).append(
+                    {
+                        "url": story.link,
+                        "normalized_url": normalize_url(story.link),
+                        "title": story.title,
+                        "source": story.source,
+                        "posted_at": posted_at,
+                        "post_id": post_id,
+                        "story_post_id": story.story_post_id,
+                        "story_status": story.story_status,
+                        "category": _ensure_category(story),
+                        "categories": story.categories,
+                        "region": story.region,
+                        "published_at": story.published,
+                        "first_seen_at": story.first_seen_at,
+                        "corroborated_at": story.corroborated_at,
+                        "ai_evaluated_at": story.ai_evaluated_at,
+                    }
+                )
                 if pending_store is not None:
                     pending_store.mark_published(
                         story.link,
@@ -250,7 +279,9 @@ def select_and_publish(
         "stories_published": stories_made,
         "breaking_evaluated": breaking_evaluated,
         "cooldown_status": cooldown_reason,
-        "ai_cache_hits": pending_store.stats.get("ai_cache_hits", 0) if pending_store else 0,
+        "ai_cache_hits": pending_store.stats.get("ai_cache_hits", 0)
+        if pending_store
+        else 0,
         "pending_candidates": pending_store.pending_count() if pending_store else 0,
     }
     return evaluated, summary

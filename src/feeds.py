@@ -4,6 +4,7 @@ Feeds are fetched concurrently (network-bound work); cross-feed URL
 deduplication still happens afterwards in feed-list order so results are
 deterministic regardless of fetch completion order.
 """
+
 from __future__ import annotations
 
 import json
@@ -13,10 +14,11 @@ import socket
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .classify import classify_region, classify_story
 from .config import (
     AMBIGUOUS_KEYWORD_PATTERNS,
     CORROBORATION_BONUS,
@@ -42,10 +44,15 @@ from .config import (
     STRONG_BREAKING_PATTERN,
     TITLE_SCORE_MULTIPLIER,
 )
-from .classify import classify_region, classify_story
 from .models import Story
 from .state import is_due, parse_retry_after, record_result, save_poll_state
-from .utils import _norm_title, _similar_from_parts, _tokens_from_norm, clean_text, normalize_url, title_tokens
+from .utils import (
+    _norm_title,
+    _similar_from_parts,
+    _tokens_from_norm,
+    clean_text,
+    normalize_url,
+)
 
 FEED_FETCH_WORKERS = 8
 
@@ -69,7 +76,9 @@ def entry_image(entry: Any) -> str | None:
         if media.get("url"):
             return media["url"]
     for link in entry.get("links", []) or []:
-        if link.get("rel") == "enclosure" and str(link.get("type", "")).startswith("image/"):
+        if link.get("rel") == "enclosure" and str(link.get("type", "")).startswith(
+            "image/"
+        ):
             return link.get("href")
     return None
 
@@ -79,7 +88,8 @@ def parse_published(entry: Any) -> datetime | None:
     if not parsed:
         return None
     try:
-        return datetime(*parsed[:6], tzinfo=timezone.utc)
+        year, month, day, hour, minute, second = parsed[:6]
+        return datetime(year, month, day, hour, minute, second, tzinfo=UTC)
     except (TypeError, ValueError):
         return None
 
@@ -130,7 +140,9 @@ def _kept_weight(matches: dict[str, tuple[int, int, int]]) -> int:
     spans = sorted(matches.values(), key=lambda s: (-(s[1] - s[0]), s[0]))
     kept: list[tuple[int, int, int]] = []
     for start, end, weight in spans:
-        if any(start >= kept_start and end <= kept_end for kept_start, kept_end, _ in kept):
+        if any(
+            start >= kept_start and end <= kept_end for kept_start, kept_end, _ in kept
+        ):
             continue
         kept.append((start, end, weight))
     return sum(weight for _, _, weight in kept)
@@ -153,7 +165,13 @@ def _model_identifier_bonus(text_lower: str) -> int:
     largest_billions = 0.0
     for raw_value, unit in _PARAM_SIZE_PATTERN.findall(text_lower):
         value = float(raw_value)
-        billions = value * 1000 if unit == "trillion" or unit == "t" else value if unit in ("billion", "b") else value / 1000
+        billions = (
+            value * 1000
+            if unit == "trillion" or unit == "t"
+            else value
+            if unit in ("billion", "b")
+            else value / 1000
+        )
         largest_billions = max(largest_billions, billions)
     if largest_billions >= 100:
         bonus += 6
@@ -164,7 +182,9 @@ def _model_identifier_bonus(text_lower: str) -> int:
     return bonus
 
 
-def score_story(title: str, summary: str, published: datetime | None, now: datetime) -> int:
+def score_story(
+    title: str, summary: str, published: datetime | None, now: datetime
+) -> int:
     """Significance score: title keywords x2, description x1 (each keyword
     counted once; title wins over description), freshness bands, breaking
     headline bonus, minus negative/promotional signals."""
@@ -173,7 +193,9 @@ def score_story(title: str, summary: str, published: datetime | None, now: datet
     score = _kept_weight(title_matches) * TITLE_SCORE_MULTIPLIER
     description_matches = {
         keyword: span
-        for keyword, span in _keyword_matches((summary or "").lower(), combined_lower).items()
+        for keyword, span in _keyword_matches(
+            (summary or "").lower(), combined_lower
+        ).items()
         if keyword not in title_matches  # repeated keyword: no additional points
     }
     score += _kept_weight(description_matches) * DESCRIPTION_SCORE_MULTIPLIER
@@ -238,7 +260,9 @@ def apply_corroboration_bonuses(stories: list[Story]) -> list[Story]:
             source_key = other.source.strip().lower()
             if source_key in sources:
                 continue
-            if _similar_from_parts(norms[index], tokens[index], norms[other_index], tokens[other_index]):
+            if _similar_from_parts(
+                norms[index], tokens[index], norms[other_index], tokens[other_index]
+            ):
                 sources.add(source_key)
         if len(sources) >= 3:
             story.score += MAX_CORROBORATION_BONUS
@@ -264,7 +288,7 @@ def _header_value(headers: Any, name: str) -> str | None:
         for candidate in (name, name.lower(), name.title()):
             try:
                 value = getter(candidate)
-            except Exception:
+            except Exception:  # nosec B112
                 continue
             if value:
                 return str(value)
@@ -292,7 +316,13 @@ def _collect_one_feed(
     (ETag/Last-Modified); a 304 returns no stories with outcome "unchanged"
     and the body is never re-parsed. Returns (feed_result, stories, poll_info).
     """
-    poll_info: dict[str, Any] = {"outcome": "error", "etag": None, "modified": None, "feed_title": "", "retry_after_seconds": None}
+    poll_info: dict[str, Any] = {
+        "outcome": "error",
+        "etag": None,
+        "modified": None,
+        "feed_title": "",
+        "retry_after_seconds": None,
+    }
     try:
         if parse_fn is None:
             import feedparser
@@ -310,19 +340,25 @@ def _collect_one_feed(
                 kwargs["modified"] = state_entry["modified"]
         parsed = parse_fn(url, **kwargs)
         feed_title = clean_text(parsed.feed.get("title", ""))
-        etag = getattr(parsed, "etag", None) or _header_value(getattr(parsed, "headers", None), "ETag")
+        etag = getattr(parsed, "etag", None) or _header_value(
+            getattr(parsed, "headers", None), "ETag"
+        )
         modified = _header_value(getattr(parsed, "headers", None), "Last-Modified")
         poll_info.update({"etag": etag, "modified": modified, "feed_title": feed_title})
         if getattr(parsed, "status", None) == 304:
             poll_info["outcome"] = "unchanged"
             if not feed_title and state_entry:
                 feed_title = str(state_entry.get("feed_title", ""))
-            return {
-                "url": url,
-                "status": "unchanged",
-                "stories_added": 0,
-                "feed_title": feed_title,
-            }, [], poll_info
+            return (
+                {
+                    "url": url,
+                    "status": "unchanged",
+                    "stories_added": 0,
+                    "feed_title": feed_title,
+                },
+                [],
+                poll_info,
+            )
         if getattr(parsed, "bozo", False) and not parsed.entries:
             raise ValueError(str(getattr(parsed, "bozo_exception", "Feed parse error")))
         poll_info["outcome"] = "changed"
@@ -336,22 +372,30 @@ def _collect_one_feed(
             published_dt = parse_published(entry)
             if published_dt and published_dt < cutoff:
                 continue
-            summary = clean_text(entry.get("summary", "") or entry.get("description", ""))[:1200]
-            feed_stories.append(Story(
-                title=title,
-                link=link,
-                source=source,
-                published=published_dt.isoformat() if published_dt else "Unknown",
-                summary=summary,
-                score=score_story(title, summary, published_dt, now),
-                image_url=entry_image(entry),
-            ))
-        return {
-            "url": url,
-            "status": "ok",
-            "stories_added": 0,  # filled in after cross-feed dedup
-            "feed_title": feed_title,
-        }, feed_stories, poll_info
+            summary = clean_text(
+                entry.get("summary", "") or entry.get("description", "")
+            )[:1200]
+            feed_stories.append(
+                Story(
+                    title=title,
+                    link=link,
+                    source=source,
+                    published=published_dt.isoformat() if published_dt else "Unknown",
+                    summary=summary,
+                    score=score_story(title, summary, published_dt, now),
+                    image_url=entry_image(entry),
+                )
+            )
+        return (
+            {
+                "url": url,
+                "status": "ok",
+                "stories_added": 0,  # filled in after cross-feed dedup
+                "feed_title": feed_title,
+            },
+            feed_stories,
+            poll_info,
+        )
     except Exception as exc:  # keep other feeds running if one feed fails
         poll_info["retry_after_seconds"] = _extract_retry_after(exc, now)
         return {"url": url, "status": "error", "error": str(exc)[:300]}, [], poll_info
@@ -367,18 +411,36 @@ _MODEL_SIGNAL_PATTERN = re.compile(
     r"\b(?:" + "|".join(map(re.escape, MODEL_SIGNAL_TERMS)) + r")\b", re.IGNORECASE
 )
 _HF_ROUTINE_MARKERS = (
-    "gguf", "awq", "gptq", "quantized", "quantised", "exl2", "-int4", "-int8",
-    "8bit", "4bit", "-fp8", "mirror", "testrepo", "test-repo", "test_repo",
-    "-tmp", "_tmp", "checkpoint", "ckpt",
+    "gguf",
+    "awq",
+    "gptq",
+    "quantized",
+    "quantised",
+    "exl2",
+    "-int4",
+    "-int8",
+    "8bit",
+    "4bit",
+    "-fp8",
+    "mirror",
+    "testrepo",
+    "test-repo",
+    "test_repo",
+    "-tmp",
+    "_tmp",
+    "checkpoint",
+    "ckpt",
 )
 _HF_OVERRIDE_DOWNLOADS = 5000
 
 
 def _fetch_json(url: str, timeout: int = 25) -> Any:
+    if urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
+        return None
     request = urllib.request.Request(
         url, headers={"User-Agent": "TheTechBriefBot/1.0", "Accept": "application/json"}
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -388,13 +450,25 @@ def _parse_iso_datetime(value: str) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
 def _hf_base_key(model_id: str) -> str:
     name = model_id.split("/", 1)[-1].lower()
-    for marker in ("gguf", "awq", "gptq", "quantized", "quantised", "exl2", "int4", "int8", "8bit", "4bit", "fp8"):
+    for marker in (
+        "gguf",
+        "awq",
+        "gptq",
+        "quantized",
+        "quantised",
+        "exl2",
+        "int4",
+        "int8",
+        "8bit",
+        "4bit",
+        "fp8",
+    ):
         name = name.replace(marker, "")
     return re.sub(r"[^a-z0-9]+", "", name)
 
@@ -423,31 +497,45 @@ def _filter_hf_models(
         likes = int(model.get("likes") or 0)
         id_lower = model_id.lower()
         routine = any(marker in id_lower for marker in _HF_ROUTINE_MARKERS) or (
-            ("finetune" in id_lower or "fine-tune" in id_lower or "fine_tune" in id_lower)
+            (
+                "finetune" in id_lower
+                or "fine-tune" in id_lower
+                or "fine_tune" in id_lower
+            )
             and downloads < _HF_OVERRIDE_DOWNLOADS
         )
         if routine and downloads < _HF_OVERRIDE_DOWNLOADS:
             continue
-        signal_text = re.sub(r"[-_/]+", " ", f"{model_id} {' '.join(str(t) for t in model.get('tags', []) or [])} {model.get('pipeline_tag') or ''}".lower())
+        signal_text = re.sub(
+            r"[-_/]+",
+            " ",
+            f"{model_id} {' '.join(str(t) for t in model.get('tags', []) or [])} {model.get('pipeline_tag') or ''}".lower(),
+        )
         has_signal = bool(_MODEL_SIGNAL_PATTERN.search(signal_text))
         significant = (
             downloads >= _HF_OVERRIDE_DOWNLOADS
             or downloads >= min_downloads
             or likes >= min_likes
-            or (has_signal and (downloads >= signal_min_downloads or likes >= signal_min_likes))
+            or (
+                has_signal
+                and (downloads >= signal_min_downloads or likes >= signal_min_likes)
+            )
         )
         if not significant:
             continue
         base_key = _hf_base_key(model_id)
         existing = kept.get(base_key)
         if existing is None or (downloads, likes) > (
-            int(existing.get("downloads") or 0), int(existing.get("likes") or 0)
+            int(existing.get("downloads") or 0),
+            int(existing.get("likes") or 0),
         ):
             kept[base_key] = model
     return sorted(kept.values(), key=lambda m: -(int(m.get("downloads") or 0)))
 
 
-def _collect_huggingface(now: datetime, cutoff: datetime) -> tuple[dict[str, Any], list[Story]]:
+def _collect_huggingface(
+    now: datetime, cutoff: datetime
+) -> tuple[dict[str, Any], list[Story]]:
     try:
         min_downloads = int(os.getenv("HF_MIN_DOWNLOADS", str(HF_MIN_DOWNLOADS)))
         min_likes = int(os.getenv("HF_MIN_LIKES", str(HF_MIN_LIKES)))
@@ -480,14 +568,18 @@ def _collect_huggingface(now: datetime, cutoff: datetime) -> tuple[dict[str, Any
                 f"Pipeline: {pipeline}. Tags: {tags}. Downloads: {downloads}, likes: {likes}. "
                 "Discovery signal only; not independently verified as a major release."
             )[:1200]
-            stories.append(Story(
-                title=f"Hugging Face model: {model_id}",
-                link=f"https://huggingface.co/{model_id}",
-                source="Hugging Face",
-                published=created.isoformat(),
-                summary=summary,
-                score=score_story(f"Hugging Face model: {model_id}", summary, created, now),
-            ))
+            stories.append(
+                Story(
+                    title=f"Hugging Face model: {model_id}",
+                    link=f"https://huggingface.co/{model_id}",
+                    source="Hugging Face",
+                    published=created.isoformat(),
+                    summary=summary,
+                    score=score_story(
+                        f"Hugging Face model: {model_id}", summary, created, now
+                    ),
+                )
+            )
         return {
             "url": HUGGINGFACE_API_URL,
             "status": "ok",
@@ -495,7 +587,11 @@ def _collect_huggingface(now: datetime, cutoff: datetime) -> tuple[dict[str, Any
             "feed_title": "Hugging Face model discovery",
         }, stories
     except Exception as exc:  # discovery source failure must not stop the run
-        return {"url": HUGGINGFACE_API_URL, "status": "error", "error": str(exc)[:300]}, []
+        return {
+            "url": HUGGINGFACE_API_URL,
+            "status": "error",
+            "error": str(exc)[:300],
+        }, []
 
 
 def _or_base_key(model_id: str) -> str:
@@ -516,7 +612,7 @@ def _filter_openrouter_models(
         created_ts = model.get("created")
         if not model_id or not isinstance(created_ts, (int, float)):
             continue
-        created = datetime.fromtimestamp(created_ts, tz=timezone.utc)
+        created = datetime.fromtimestamp(created_ts, tz=UTC)
         if created < cutoff:
             continue
         name = str(model.get("name", ""))
@@ -525,22 +621,29 @@ def _filter_openrouter_models(
         context = int(model.get("context_length") or 0)
         pricing = model.get("pricing") or {}
         is_free = model_id.endswith(":free") or (
-            str(pricing.get("prompt", "")) == "0" and str(pricing.get("completion", "")) == "0"
+            str(pricing.get("prompt", "")) == "0"
+            and str(pricing.get("completion", "")) == "0"
         )
         if not (has_signal or context >= 262144 or (is_free and context >= 131072)):
             continue
         base_key = _or_base_key(model_id)
         existing = kept.get(base_key)
+
         # Prefer the canonical (non-variant) listing, then the larger context.
         def _rank(m: dict[str, Any]) -> tuple[int, int]:
-            return (0 if ":" in str(m.get("id", "")) else 1, int(m.get("context_length") or 0))
+            return (
+                0 if ":" in str(m.get("id", "")) else 1,
+                int(m.get("context_length") or 0),
+            )
 
         if existing is None or _rank(model) > _rank(existing):
             kept[base_key] = model
     return list(kept.values())
 
 
-def _collect_openrouter(now: datetime, cutoff: datetime) -> tuple[dict[str, Any], list[Story]]:
+def _collect_openrouter(
+    now: datetime, cutoff: datetime
+) -> tuple[dict[str, Any], list[Story]]:
     try:
         payload = _fetch_json(OPENROUTER_MODELS_API_URL)
         raw_models = payload.get("data", []) if isinstance(payload, dict) else []
@@ -550,7 +653,11 @@ def _collect_openrouter(now: datetime, cutoff: datetime) -> tuple[dict[str, Any]
             canonical_id = model_id.split(":", 1)[0]
             name = str(model.get("name") or model_id)
             created_ts = model.get("created")
-            created = datetime.fromtimestamp(created_ts, tz=timezone.utc) if isinstance(created_ts, (int, float)) else now
+            created = (
+                datetime.fromtimestamp(created_ts, tz=UTC)
+                if isinstance(created_ts, (int, float))
+                else now
+            )
             architecture = model.get("architecture") or {}
             modality = str(architecture.get("modality", "unknown"))
             context = int(model.get("context_length") or 0)
@@ -561,14 +668,18 @@ def _collect_openrouter(now: datetime, cutoff: datetime) -> tuple[dict[str, Any]
                 f"completion {pricing.get('completion', '?')}. "
                 "Discovery signal only; verify significance independently."
             )[:1200]
-            stories.append(Story(
-                title=f"OpenRouter model listing: {name}",
-                link=f"https://openrouter.ai/{canonical_id}",
-                source="OpenRouter",
-                published=created.isoformat(),
-                summary=summary,
-                score=score_story(f"OpenRouter model listing: {name}", summary, created, now),
-            ))
+            stories.append(
+                Story(
+                    title=f"OpenRouter model listing: {name}",
+                    link=f"https://openrouter.ai/{canonical_id}",
+                    source="OpenRouter",
+                    published=created.isoformat(),
+                    summary=summary,
+                    score=score_story(
+                        f"OpenRouter model listing: {name}", summary, created, now
+                    ),
+                )
+            )
         return {
             "url": OPENROUTER_MODELS_API_URL,
             "status": "ok",
@@ -576,7 +687,11 @@ def _collect_openrouter(now: datetime, cutoff: datetime) -> tuple[dict[str, Any]
             "feed_title": "OpenRouter model discovery",
         }, stories
     except Exception as exc:  # discovery source failure must not stop the run
-        return {"url": OPENROUTER_MODELS_API_URL, "status": "error", "error": str(exc)[:300]}, []
+        return {
+            "url": OPENROUTER_MODELS_API_URL,
+            "status": "error",
+            "error": str(exc)[:300],
+        }, []
 
 
 def collect_stories(
@@ -595,8 +710,10 @@ def collect_stories(
     try:
         import feedparser  # noqa: F401  (checked once here, used by workers)
     except ImportError as exc:
-        raise RuntimeError("Missing dependency. Run: pip install -r requirements.txt") from exc
-    now = datetime.now(timezone.utc)
+        raise RuntimeError(
+            "Missing dependency. Run: pip install -r requirements.txt"
+        ) from exc
+    now = datetime.now(UTC)
     cutoff = now - timedelta(hours=lookback_hours)
     try:
         socket.setdefaulttimeout(15)
@@ -617,11 +734,17 @@ def collect_stories(
     if feed_urls:
         workers = min(FEED_FETCH_WORKERS, len(feed_urls))
         fetch_args = [
-            (u, poll_state.get(u) if poll_state is not None else None) for u in feed_urls
+            (u, poll_state.get(u) if poll_state is not None else None)
+            for u in feed_urls
         ]
         with ThreadPoolExecutor(max_workers=workers) as executor:
             # map() preserves feed-list order in the results.
-            per_feed = list(executor.map(lambda item: _collect_one_feed(item[0], now, cutoff, item[1]), fetch_args))
+            per_feed = list(
+                executor.map(
+                    lambda item: _collect_one_feed(item[0], now, cutoff, item[1]),
+                    fetch_args,
+                )
+            )
     else:
         per_feed = []
 
@@ -661,9 +784,13 @@ def collect_stories(
     ordered_urls = feed_urls + skipped_urls if filter_set is None else feed_urls
     # Preserve original feed order for the full (unfiltered) report.
     if filter_set is None:
-        feed_results.extend(results_by_url[u] for u in all_feed_urls if u in results_by_url)
+        feed_results.extend(
+            results_by_url[u] for u in all_feed_urls if u in results_by_url
+        )
     else:
-        feed_results.extend(results_by_url[u] for u in ordered_urls if u in results_by_url)
+        feed_results.extend(
+            results_by_url[u] for u in ordered_urls if u in results_by_url
+        )
 
     # Model-discovery sources (Hugging Face, OpenRouter): same dedup/sort
     # treatment as RSS stories; failures degrade to an error feed_status entry.
@@ -684,7 +811,9 @@ def collect_stories(
         primary, secondary = classify_story(story.title, story.summary, story.source)
         story.category = primary
         story.categories = [primary, *secondary]
-        story.region = classify_region(story.source, story.title, story.link, story.summary)
+        story.region = classify_region(
+            story.source, story.title, story.link, story.summary
+        )
 
     apply_corroboration_bonuses(stories)
     stories.sort(key=story_sort_key, reverse=True)

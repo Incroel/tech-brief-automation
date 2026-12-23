@@ -75,3 +75,13 @@ verification. Runtime state is persisted in the GitHub Actions cache
 - Operations tuning via repository variables: regular cooldown
   2 hours, breaking cooldown 10 minutes (breaking lane already
   bypasses the regular cooldown).
+
+### Code quality workflow
+
+- New `.github/workflows/quality.yml` gates every PR/push: Ruff lint +
+  format, mypy, unit tests (Python 3.11–3.13, branch coverage ≥65% on
+  3.12), Bandit/pip-audit/Gitleaks, and actionlint; supersedes
+  `tests.yml`.
+- Baseline fixes to pass the gates: Ruff autofixes (py312 target),
+  duplicate keyword keys removed, mypy annotations/guards, Bandit
+  scheme guards + documented suppressions, one-time format pass.

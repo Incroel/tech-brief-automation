@@ -1,4 +1,5 @@
 """OpenRouter editorial gate: caption drafting and approval parsing."""
+
 from __future__ import annotations
 
 import json
@@ -22,7 +23,9 @@ def sanitize_caption(text: str) -> str:
 def parse_ai_response(raw_text: str) -> tuple[bool, str | None, str]:
     text = (raw_text or "").strip()
     if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+        text = re.sub(
+            r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL
+        ).strip()
     if not text.startswith("{"):
         match = re.search(r"\{.*\}", text, flags=re.DOTALL)
         if match:
@@ -56,7 +59,9 @@ def openrouter_model_candidates() -> list[str]:
 def extract_openrouter_content(data: dict[str, Any]) -> str:
     content = data["choices"][0]["message"]["content"]
     if isinstance(content, list):
-        parts = [str(part.get("text", "")) for part in content if isinstance(part, dict)]
+        parts = [
+            str(part.get("text", "")) for part in content if isinstance(part, dict)
+        ]
         return "".join(parts).strip()
     return str(content or "").strip()
 
@@ -120,7 +125,7 @@ RSS summary: {story.summary}
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=45) as response:
+            with urllib.request.urlopen(request, timeout=45) as response:  # nosec B310
                 data = json.loads(response.read().decode("utf-8"))
             raw_text = extract_openrouter_content(data)
             approved, caption, reason = parse_ai_response(raw_text)
@@ -143,7 +148,14 @@ RSS summary: {story.summary}
             if exc.code in {404, 429, 500, 502, 503, 504}:
                 continue
             break
-        except (urllib.error.URLError, KeyError, IndexError, TypeError, json.JSONDecodeError, TimeoutError) as exc:
+        except (
+            urllib.error.URLError,
+            KeyError,
+            IndexError,
+            TypeError,
+            json.JSONDecodeError,
+            TimeoutError,
+        ) as exc:
             errors.append(f"{type(exc).__name__} ({model}): {str(exc)[:120]}")
             continue
 

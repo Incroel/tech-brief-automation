@@ -4,9 +4,10 @@ Discovery latency = first_seen_at - published_at (only for records with a
 real published timestamp). Publication latency = posted_at - published_at.
 Percentiles use linear interpolation over the sorted sample.
 """
+
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -18,7 +19,7 @@ def _parse_iso(value: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -45,12 +46,19 @@ def percentile(values: list[float], pct: float) -> float | None:
 
 def _latency_stats(values: list[float]) -> dict[str, Any]:
     if not values:
-        return {"count": 0, "mean_seconds": None, "median_seconds": None, "p95_seconds": None}
+        return {
+            "count": 0,
+            "mean_seconds": None,
+            "median_seconds": None,
+            "p95_seconds": None,
+        }
+    median = percentile(values, 50)
+    p95 = percentile(values, 95)
     return {
         "count": len(values),
         "mean_seconds": round(sum(values) / len(values), 1),
-        "median_seconds": round(percentile(values, 50), 1),
-        "p95_seconds": round(percentile(values, 95), 1),
+        "median_seconds": round(median, 1) if median is not None else None,
+        "p95_seconds": round(p95, 1) if p95 is not None else None,
     }
 
 
@@ -87,16 +95,20 @@ def build_metrics(
         not_modified = int(entry.get("not_modified_total") or 0)
         total_requests += requests
         total_not_modified += not_modified
-        sources.append({
-            "url": url,
-            "feed_title": entry.get("feed_title", ""),
-            "requests_total": requests,
-            "not_modified_total": not_modified,
-            "changes_total": int(entry.get("changes_total") or 0),
-            "cache_hit_rate": round(not_modified / requests, 3) if requests else None,
-            "consecutive_errors": int(entry.get("consecutive_errors") or 0),
-            "next_poll_at": entry.get("next_poll_at", ""),
-        })
+        sources.append(
+            {
+                "url": url,
+                "feed_title": entry.get("feed_title", ""),
+                "requests_total": requests,
+                "not_modified_total": not_modified,
+                "changes_total": int(entry.get("changes_total") or 0),
+                "cache_hit_rate": round(not_modified / requests, 3)
+                if requests
+                else None,
+                "consecutive_errors": int(entry.get("consecutive_errors") or 0),
+                "next_poll_at": entry.get("next_poll_at", ""),
+            }
+        )
     sources.sort(key=lambda s: -s["requests_total"])
 
     stats = pending_stats or {}
@@ -107,7 +119,9 @@ def build_metrics(
         "breaking_by_reason": breaking_reasons,
         "source_requests_total": total_requests,
         "source_not_modified_total": total_not_modified,
-        "overall_cache_hit_rate": round(total_not_modified / total_requests, 3) if total_requests else None,
+        "overall_cache_hit_rate": round(total_not_modified / total_requests, 3)
+        if total_requests
+        else None,
         "ai_requests_saved": int(stats.get("ai_cache_hits") or 0),
         "ai_requests_made": int(stats.get("ai_calls") or 0),
         "pending_candidates": len(pending_records),

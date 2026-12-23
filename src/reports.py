@@ -1,9 +1,10 @@
 """Run-report generation (news_candidates.md/json, feed_status.json)."""
+
 from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from .ai import fallback_caption, generate_ai_caption
@@ -27,7 +28,7 @@ def write_outputs(
                 story.ai_status = status
                 story.ai_reason = reason
 
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     report = {
         "generated_at": now,
         "notice": "Candidates are RSS leads. Only AI-approved stories with valid credentials are auto-posted.",
@@ -58,7 +59,10 @@ def write_outputs(
             "",
         ]
     if not selected:
-        lines += ["No fresh stories matched the configured feeds and lookback window.", ""]
+        lines += [
+            "No fresh stories matched the configured feeds and lookback window.",
+            "",
+        ]
     for index, story in enumerate(selected, 1):
         lines += [
             f"## {index}. {story.title}",

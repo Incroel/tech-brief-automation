@@ -9,11 +9,11 @@ Adaptive intervals: sources that changed recently are re-checked in 5 min,
 quiet sources decay to 30-60 min, errors back off exponentially, and a
 Retry-After header always wins. All timestamps are ISO-8601 UTC strings.
 """
+
 from __future__ import annotations
 
 import json
-import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ MAX_POLL_INTERVAL_MINUTES = 60
 
 
 def _iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat()
+    return value.astimezone(UTC).isoformat()
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -38,7 +38,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -56,7 +56,7 @@ def parse_retry_after(value: str | None, now: datetime) -> int | None:
     if when is None:
         return None
     if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
+        when = when.replace(tzinfo=UTC)
     return max(0, int((when - now).total_seconds()))
 
 
@@ -65,7 +65,10 @@ def poll_interval_minutes(entry: dict[str, Any], changed: bool, now: datetime) -
     errors = int(entry.get("consecutive_errors") or 0)
     if errors > 0:
         retry_after = entry.get("last_retry_after_seconds")
-        backoff = min(MAX_POLL_INTERVAL_MINUTES, MIN_POLL_INTERVAL_MINUTES * (2 ** min(errors - 1, 4)))
+        backoff = min(
+            MAX_POLL_INTERVAL_MINUTES,
+            MIN_POLL_INTERVAL_MINUTES * (2 ** min(errors - 1, 4)),
+        )
         if isinstance(retry_after, (int, float)) and retry_after > 0:
             return max(backoff, min(retry_after / 60, 1440))
         return backoff
@@ -144,7 +147,9 @@ def load_poll_state(path: Path = POLL_STATE_FILE) -> dict[str, dict[str, Any]]:
     return {str(k): v for k, v in data.items() if isinstance(v, dict)}
 
 
-def save_poll_state(state: dict[str, dict[str, Any]], path: Path = POLL_STATE_FILE) -> None:
+def save_poll_state(
+    state: dict[str, dict[str, Any]], path: Path = POLL_STATE_FILE
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(state, indent=2, ensure_ascii=False, sort_keys=True) + "\n",

@@ -1,6 +1,8 @@
 """Facebook publishing: story-image acquisition and Graph API posts."""
+
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import os
@@ -37,28 +39,24 @@ def _response_content_type(response: Any) -> str:
         return ""
     get_content_type = getattr(headers, "get_content_type", None)
     if callable(get_content_type):
-        try:
+        with contextlib.suppress(Exception):
             return str(get_content_type() or "")
-        except Exception:
-            pass
     getter = getattr(headers, "get", None)
     if callable(getter):
-        try:
+        with contextlib.suppress(Exception):
             return str(getter("Content-Type", "") or "")
-        except Exception:
-            pass
     return ""
 
 
 def download_image(url: str, timeout: int = 30) -> tuple[bytes | None, str | None]:
     """Download an image with a size cap; return (bytes, content_type) or (None, None)."""
-    if not url:
+    if not url or urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
         return None, None
     request = urllib.request.Request(
         url, headers={"User-Agent": "TheTechBriefBot/1.0"}, method="GET"
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
             header_type = _response_content_type(response)
             chunks: list[bytes] = []
             total = 0
@@ -70,7 +68,13 @@ def download_image(url: str, timeout: int = 30) -> tuple[bytes | None, str | Non
                 if total > MAX_IMAGE_BYTES:
                     return None, None
                 chunks.append(chunk)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ):
         return None, None
     data = b"".join(chunks)
     content_type = _sniff_image_content_type(data, header_type)
@@ -81,15 +85,24 @@ def download_image(url: str, timeout: int = 30) -> tuple[bytes | None, str | Non
 
 def fetch_og_image(article_url: str, timeout: int = 20) -> str | None:
     """Best-effort og:image / twitter:image extraction from the article page."""
-    if not article_url:
+    if not article_url or urllib.parse.urlsplit(article_url).scheme not in {
+        "http",
+        "https",
+    }:
         return None
     request = urllib.request.Request(
         article_url, headers={"User-Agent": "TheTechBriefBot/1.0"}, method="GET"
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
             raw = response.read(MAX_HTML_BYTES)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ):
         return None
     text = raw.decode("utf-8", errors="ignore")
     patterns = [
@@ -199,7 +212,10 @@ def publish_photo_story(
         {"url": story.image_url, "caption": story_caption(story)}
     ).encode("utf-8")
     ok, story_id, status = _fb_post(
-        f"{base}/photo_stories", body, "application/x-www-form-urlencoded", effective_token
+        f"{base}/photo_stories",
+        body,
+        "application/x-www-form-urlencoded",
+        effective_token,
     )
     if ok:
         return True, story_id, "published_story"
@@ -210,16 +226,16 @@ def encode_multipart(message: str, data: bytes, content_type: str) -> tuple[byte
     boundary = f"----TechBrief{uuid.uuid4().hex}"
     filename = f"image{IMAGE_EXTENSIONS[content_type]}"
     parts: list[bytes] = [
-        f"--{boundary}\r\n".encode("utf-8"),
+        f"--{boundary}\r\n".encode(),
         b'Content-Disposition: form-data; name="message"\r\n\r\n',
         message.encode("utf-8"),
         b"\r\n",
-        f"--{boundary}\r\n".encode("utf-8"),
-        f'Content-Disposition: form-data; name="source"; filename="{filename}"\r\n'.encode("utf-8"),
-        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
+        f"--{boundary}\r\n".encode(),
+        f'Content-Disposition: form-data; name="source"; filename="{filename}"\r\n'.encode(),
+        f"Content-Type: {content_type}\r\n\r\n".encode(),
         data,
         b"\r\n",
-        f"--{boundary}--\r\n".encode("utf-8"),
+        f"--{boundary}--\r\n".encode(),
     ]
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
@@ -237,7 +253,7 @@ def _fb_post(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=45) as response:
+        with urllib.request.urlopen(request, timeout=45) as response:  # nosec B310
             data = json.loads(response.read().decode("utf-8"))
         post_id = str(data.get("id", "")).strip() or None
         return True, post_id, "ok"
@@ -248,10 +264,8 @@ def _fb_post(
             detail = str(err_body.get("error", {}).get("message", ""))[:200]
         except Exception:
             detail = str(exc.reason)[:200]
-        try:
+        with contextlib.suppress(Exception):
             exc.close()
-        except Exception:
-            pass
         return False, None, f"fb_http_{exc.code}: {detail}"
     except (urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
         return False, None, f"fb_error: {str(exc)[:200]}"
@@ -268,11 +282,16 @@ def resolve_page_token(page_id: str, token: str, graph_version: str) -> str:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310
             data = json.loads(response.read().decode("utf-8"))
         resolved = str(data.get("access_token", "")).strip()
         return resolved or token
-    except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError, TimeoutError):
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        json.JSONDecodeError,
+        TimeoutError,
+    ):
         # Fall back to the provided token directly (works for Page tokens and direct System User tokens).
         return token
 
@@ -318,10 +337,12 @@ def publish_to_facebook(
                 return True, post_id, "published_photo"
             # Fall through to the link post below.
 
-    body = urllib.parse.urlencode({
-        "message": ensure_hashtags(story.ai_caption),
-        "link": story.link,
-    }).encode("utf-8")
+    body = urllib.parse.urlencode(
+        {
+            "message": ensure_hashtags(story.ai_caption),
+            "link": story.link,
+        }
+    ).encode("utf-8")
     ok, post_id, status = _fb_post(
         f"{base}/feed", body, "application/x-www-form-urlencoded", effective_token
     )

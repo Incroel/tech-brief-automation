@@ -1,0 +1,147 @@
+name: Quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+
+      - name: "Set up Python 3.12"
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "Install Ruff"
+        run: python -m pip install ruff==0.17.8
+
+      - name: "Lint"
+        run: python -m ruff check src tests scripts main.py
+
+      - name: "Format check"
+        run: python -m ruff format --check src tests scripts main.py
+
+  types:
+    name: Type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+
+      - name: "Set up Python 3.12"
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "Install dependencies and mypy"
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install mypy==2.5.0
+
+      - name: "Type check"
+        run: python -m mypy src
+
+  test:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+
+      - name: "Set up Python ${{ matrix.python-version }}"
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: "Install dependencies"
+        run: python -m pip install -r requirements.txt
+
+      - name: "Install coverage tooling (3.12)"
+        if: matrix.python-version == '3.12'
+        run: python -m pip install coverage==7.18.0
+
+      - name: "Run tests with coverage (3.12)"
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m coverage run -m unittest discover -s tests -v
+          python -m coverage report
+
+      - name: "Run tests"
+        if: matrix.python-version != '3.12'
+        run: python -m unittest discover -s tests -v
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: "Set up Python 3.12"
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "Install scanners"
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install bandit==1.9.4 pip-audit==2.10.1
+
+      - name: "Bandit (Python security lint)"
+        run: python -m bandit -r src
+
+      - name: "pip-audit (dependency vulnerabilities)"
+        run: python -m pip_audit -r requirements.txt --strict
+
+      - name: "Gitleaks (secret scanning)"
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@v5
+
+      - name: "Set up Python 3.12"
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: "Install actionlint"
+        run: python -m pip install actionlint-py==1.7.12.25
+
+      - name: "Lint workflows"
+        run: actionlint
