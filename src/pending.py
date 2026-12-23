@@ -18,7 +18,7 @@ from typing import Any
 
 from .config import ROOT
 from .models import Story
-from .utils import normalize_url, titles_look_similar
+from .utils import atomic_write_text, normalize_url, titles_look_similar
 
 PENDING_FILE = ROOT / "data" / "pending_candidates.json"
 TERMINAL_RETENTION_DAYS = 7
@@ -136,11 +136,10 @@ class PendingStore:
                     self.records[str(record["normalized_url"])] = record
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"records": self.records, "stats": self.stats}
-        self.path.write_text(
+        atomic_write_text(
+            self.path,
             json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
         self.dirty = False
 
@@ -206,8 +205,9 @@ class PendingStore:
                     if story.image_url:
                         record["image_url"] = story.image_url
                     self.dirty = True
-                # A materially updated story may be reconsidered.
-                if record.get("status") in ("rejected", "published") and record.get(
+                # A materially updated rejected story may be reconsidered;
+                # never reopen already-published stories over minor RSS edits.
+                if record.get("status") == "rejected" and record.get(
                     "ai_content_hash"
                 ) != content_hash(story):
                     record["status"] = "pending"

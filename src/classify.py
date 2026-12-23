@@ -308,7 +308,7 @@ _SOURCE_CATEGORY_HINTS: list[tuple[tuple[str, ...], str]] = [
     ),
     (("polygon", "eurogamer", "gamesindustry"), "gaming"),
     (("agfundernews",), "agriculture-manufacturing-education"),
-    (("roboticstomorrow", "robothub"), "robotics-automation"),
+    (("roboticstomorrow", "robohub"), "robotics-automation"),
     (("spacenews", "space news", "nasa"), "space-aerospace"),
     (("quantum insider",), "quantum-computing"),
     (("crunchbase",), "venture-capital-startups"),

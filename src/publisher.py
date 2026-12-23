@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import html
 import json
 import os
@@ -20,6 +21,8 @@ from .config import (
     MAX_IMAGE_BYTES,
 )
 from .models import Story
+from .story_card import render_feed_card, render_story_card
+from .utils import normalize_url
 
 
 def _sniff_image_content_type(data: bytes, header_type: str) -> str | None:
@@ -125,17 +128,51 @@ def fetch_og_image(article_url: str, timeout: int = 20) -> str | None:
     return None
 
 
-def story_image_bytes(story: Story) -> tuple[bytes | None, str | None]:
-    """Feed image first, then the article's og:image. Records the og URL used on the story."""
-    if story.image_url:
+def image_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _is_reused_image(
+    url: str,
+    data: bytes | None,
+    used_image_urls: set[str] | None,
+    used_image_hashes: set[str] | None,
+) -> bool:
+    if used_image_urls and url and normalize_url(url) in used_image_urls:
+        return True
+    return bool(used_image_hashes and data and image_sha256(data) in used_image_hashes)
+
+
+def story_image_bytes(
+    story: Story,
+    used_image_urls: set[str] | None = None,
+    used_image_hashes: set[str] | None = None,
+) -> tuple[bytes | None, str | None]:
+    """Feed image first, then the article's og:image. Skips images already in history.
+
+    Records the chosen og URL and SHA-256 digest on the story.
+    """
+    if story.image_url and not _is_reused_image(
+        story.image_url, None, used_image_urls, None
+    ):
         data, content_type = download_image(story.image_url)
-        if data:
+        if data and not _is_reused_image(
+            story.image_url, data, used_image_urls, used_image_hashes
+        ):
+            story.image_hash = image_sha256(data)
             return data, content_type
     og_url = fetch_og_image(story.link)
-    if og_url and og_url != story.image_url:
+    if (
+        og_url
+        and og_url != story.image_url
+        and not _is_reused_image(og_url, None, used_image_urls, None)
+    ):
         data, content_type = download_image(og_url)
-        if data:
+        if data and not _is_reused_image(
+            og_url, data, used_image_urls, used_image_hashes
+        ):
             story.image_url = og_url
+            story.image_hash = image_sha256(data)
             return data, content_type
     return None, None
 
@@ -170,6 +207,10 @@ def publish_photo_story(
     page_id: str,
     access_token: str,
     graph_version: str = DEFAULT_GRAPH_VERSION,
+    image_bytes: bytes | None = None,
+    image_content_type: str | None = None,
+    used_image_urls: set[str] | None = None,
+    used_image_hashes: set[str] | None = None,
 ) -> tuple[bool, str | None, str]:
     """Publish a photo story for an approved story (Meta two-step flow).
 
@@ -179,8 +220,12 @@ def publish_photo_story(
     so the feed-post upload cannot be recycled here. Failure is reported
     to the caller and must never fail the feed post.
     """
-    image_bytes, content_type = story_image_bytes(story)
-    if not image_bytes or content_type not in IMAGE_EXTENSIONS:
+    # Always render a branded 1080x1920 Story card (no third-party watermarked images).
+    with contextlib.suppress(
+        Exception
+    ):  # fall back to raw image if card rendering fails
+        image_bytes, image_content_type = render_story_card(story, image_bytes)
+    if not image_bytes or image_content_type not in IMAGE_EXTENSIONS:
         return False, None, "skipped_no_image"
     effective_token = resolve_page_token(page_id, access_token, graph_version)
     base = (
@@ -188,7 +233,7 @@ def publish_photo_story(
         f"{urllib.parse.quote(page_id, safe='')}"
     )
     upload_body, multipart_type = encode_multipart(
-        "", image_bytes, content_type, published=False
+        "", image_bytes, image_content_type, published=False
     )
     ok, photo_id, status = _fb_post(
         f"{base}/photos", upload_body, multipart_type, effective_token
@@ -270,7 +315,13 @@ def _fb_post(
         return False, None, f"fb_error: {str(exc)[:200]}"
 
 
+_TOKEN_CACHE: dict[tuple[str, str, str], str] = {}
+
+
 def resolve_page_token(page_id: str, token: str, graph_version: str) -> str:
+    cache_key = (page_id, token, graph_version)
+    if cache_key in _TOKEN_CACHE:
+        return _TOKEN_CACHE[cache_key]
     endpoint = (
         f"https://graph.facebook.com/{urllib.parse.quote(graph_version, safe='')}/"
         f"{urllib.parse.quote(page_id, safe='')}?fields=access_token"
@@ -283,8 +334,9 @@ def resolve_page_token(page_id: str, token: str, graph_version: str) -> str:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310
             data = json.loads(response.read().decode("utf-8"))
-        resolved = str(data.get("access_token", "")).strip()
-        return resolved or token
+        resolved = str(data.get("access_token", "")).strip() or token
+        _TOKEN_CACHE[cache_key] = resolved
+        return resolved
     except (
         urllib.error.HTTPError,
         urllib.error.URLError,
@@ -302,6 +354,8 @@ def publish_to_facebook(
     graph_version: str = DEFAULT_GRAPH_VERSION,
     image_bytes: bytes | None = None,
     image_content_type: str | None = None,
+    used_image_urls: set[str] | None = None,
+    used_image_hashes: set[str] | None = None,
 ) -> tuple[bool, str | None, str]:
     """Publish an approved story.
 
@@ -322,12 +376,22 @@ def publish_to_facebook(
     )
 
     mode = (os.getenv("FB_POST_MODE", "photo") or "photo").strip().lower()
-    if mode == "photo":
+    if mode in {"photo", "card"}:
+        caption = (
+            photo_caption(story)
+            if image_bytes is not None
+            else ensure_hashtags(story.ai_caption or "")
+        )
         if image_bytes is None:
-            image_bytes, image_content_type = story_image_bytes(story)
+            # Always use a branded 1080x1080 card instead of third-party images
+            # (avoids copyright watermarks and repeated publisher banners).
+            try:
+                image_bytes, image_content_type = render_feed_card(story)
+            except Exception:
+                image_bytes, image_content_type = None, None
         if image_bytes and image_content_type in IMAGE_EXTENSIONS:
             body, multipart_type = encode_multipart(
-                photo_caption(story), image_bytes, image_content_type
+                caption, image_bytes, image_content_type
             )
             ok, post_id, _status = _fb_post(
                 f"{base}/photos", body, multipart_type, effective_token

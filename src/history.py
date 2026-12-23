@@ -20,7 +20,13 @@ from .config import (
     STRONG_BREAKING_PATTERN,
 )
 from .models import Story
-from .utils import _norm_title, normalize_url, title_tokens, titles_look_similar
+from .utils import (
+    _norm_title,
+    atomic_write_text,
+    normalize_url,
+    title_tokens,
+    titles_look_similar,
+)
 
 
 def load_history(path: Path = HISTORY_FILE, retention_days: int = 14) -> dict[str, Any]:
@@ -52,10 +58,7 @@ def load_history(path: Path = HISTORY_FILE, retention_days: int = 14) -> dict[st
 
 
 def save_history(history: dict[str, Any], path: Path = HISTORY_FILE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    atomic_write_text(path, json.dumps(history, indent=2, ensure_ascii=False) + "\n")
 
 
 class HistoryIndex:
@@ -111,6 +114,24 @@ class HistoryIndex:
 
 def is_duplicate_story(story: Story, history: dict[str, Any]) -> bool:
     return HistoryIndex(history).is_duplicate(story)
+
+
+def recent_image_keys(history: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """Normalized image URLs and SHA-256 hashes from recent posted history."""
+    used_urls: set[str] = set()
+    used_hashes: set[str] = set()
+    for past in history.get("posts", []):
+        if not isinstance(past, dict):
+            continue
+        image_url = past.get("image_url")
+        if image_url:
+            norm = normalize_url(str(image_url))
+            if norm:
+                used_urls.add(norm)
+        image_hash = str(past.get("image_hash") or "").strip()
+        if image_hash:
+            used_hashes.add(image_hash)
+    return used_urls, used_hashes
 
 
 def can_post_now(
