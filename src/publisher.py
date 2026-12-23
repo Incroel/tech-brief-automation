@@ -221,10 +221,8 @@ def publish_photo_story(
     to the caller and must never fail the feed post.
     """
     # Always render a branded 1080x1920 Story card (no third-party watermarked images).
-    try:
+    with contextlib.suppress(Exception):  # fall back to raw image if card rendering fails
         image_bytes, image_content_type = render_story_card(story, image_bytes)
-    except Exception:  # fall back to raw image if card rendering fails
-        pass
     if not image_bytes or image_content_type not in IMAGE_EXTENSIONS:
         return False, None, "skipped_no_image"
     effective_token = resolve_page_token(page_id, access_token, graph_version)
