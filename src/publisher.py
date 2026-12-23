@@ -140,6 +140,72 @@ def photo_caption(story: Story) -> str:
     return caption
 
 
+STORY_CAPTION_LIMIT = 220
+
+
+def story_caption(story: Story) -> str:
+    """Short caption for a photo story: headline + hashtags, word-truncated."""
+    text = " ".join((story.title or "").split())
+    tags = "#TechNews #Technology"
+    if tags in text:
+        combined = text
+        if len(combined) <= STORY_CAPTION_LIMIT:
+            return combined
+        cut = combined[: STORY_CAPTION_LIMIT - 1]
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        return cut + "\u2026"
+    combined = f"{text} {tags}".strip()
+    if len(combined) <= STORY_CAPTION_LIMIT:
+        return combined
+    budget = STORY_CAPTION_LIMIT - len(tags) - 1
+    cut = text[:budget]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return f"{cut} {tags}".strip()
+
+
+def should_publish_story(mode: str, breaking: bool, image_url: str | None) -> bool:
+    """FB_STORY_MODE gate: all | breaking | off. A story needs a public image URL."""
+    normalized = (mode or "all").strip().lower()
+    if normalized == "off" or not image_url:
+        return False
+    if normalized == "all":
+        return True
+    if normalized == "breaking":
+        return bool(breaking)
+    return False
+
+
+def publish_photo_story(
+    story: Story,
+    page_id: str,
+    access_token: str,
+    graph_version: str = DEFAULT_GRAPH_VERSION,
+) -> tuple[bool, str | None, str]:
+    """Publish a photo story for an approved story via POST /{page}/photo_stories.
+
+    Uses the publicly reachable image URL (feed image or resolved og:image).
+    Failure is reported to the caller and must never fail the feed post.
+    """
+    if not story.image_url:
+        return False, None, "skipped_no_image"
+    effective_token = resolve_page_token(page_id, access_token, graph_version)
+    base = (
+        f"https://graph.facebook.com/{urllib.parse.quote(graph_version, safe='')}/"
+        f"{urllib.parse.quote(page_id, safe='')}"
+    )
+    body = urllib.parse.urlencode(
+        {"url": story.image_url, "caption": story_caption(story)}
+    ).encode("utf-8")
+    ok, story_id, status = _fb_post(
+        f"{base}/photo_stories", body, "application/x-www-form-urlencoded", effective_token
+    )
+    if ok:
+        return True, story_id, "published_story"
+    return False, None, status
+
+
 def encode_multipart(message: str, data: bytes, content_type: str) -> tuple[bytes, str]:
     boundary = f"----TechBrief{uuid.uuid4().hex}"
     filename = f"image{IMAGE_EXTENSIONS[content_type]}"

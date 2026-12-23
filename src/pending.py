@@ -71,6 +71,8 @@ def story_to_record(story: Story, now: datetime) -> dict[str, Any]:
         "claim_run_id": "",
         "posted_at": "",
         "post_id": None,
+        "story_post_id": story.story_post_id,
+        "story_status": story.story_status,
         "breaking_reason": "",
         "attempts": 0,
     }
@@ -90,6 +92,8 @@ def record_to_story(record: dict[str, Any]) -> Story:
         ai_reason=record.get("ai_reason"),
         post_status=str(record.get("status") or "not_attempted"),
         post_id=record.get("post_id"),
+        story_status=str(record.get("story_status") or ""),
+        story_post_id=record.get("story_post_id"),
         category=str(record.get("category") or ""),
         categories=list(record.get("categories") or []),
         region=str(record.get("region") or ""),
@@ -264,13 +268,23 @@ class PendingStore:
         self.dirty = True
         return True
 
-    def mark_published(self, url: str, post_id: str | None, now: datetime) -> None:
+    def mark_published(
+        self,
+        url: str,
+        post_id: str | None,
+        now: datetime,
+        story_post_id: str | None = None,
+        story_status: str = "",
+    ) -> None:
         record = self.get(url)
         if record is None:
             return
         record["status"] = "published"
         record["posted_at"] = _iso(now)
         record["post_id"] = post_id
+        if story_post_id is not None or story_status:
+            record["story_post_id"] = story_post_id
+            record["story_status"] = story_status
         self.dirty = True
 
     def release_claim(self, url: str, reason: str = "") -> None:

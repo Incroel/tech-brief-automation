@@ -19,7 +19,7 @@ from .config import (
 from .history import HistoryIndex, can_post_now, is_breaking_story
 from .models import Story
 from .pending import PendingStore
-from .publisher import publish_to_facebook
+from .publisher import publish_photo_story, publish_to_facebook, should_publish_story
 from .utils import normalize_url
 
 
@@ -102,6 +102,7 @@ def select_and_publish(
     diversity_penalty: int = CATEGORY_DIVERSITY_PENALTY,
     pending_store: PendingStore | None = None,
     pending_min_score: int = 18,
+    story_mode: str = "all",
     run_id: str = "",
 ) -> tuple[list[Story], dict[str, Any]]:
     now = datetime.now(timezone.utc)
@@ -126,6 +127,7 @@ def select_and_publish(
 
     evaluated: list[Story] = []
     posts_made = 0
+    stories_made = 0
     breaking_evaluated = 0
 
     for story in evaluation_order[:max_ai_candidates]:
@@ -192,6 +194,23 @@ def select_and_publish(
             story.post_id = post_id
             if ok:
                 posts_made += 1
+                if should_publish_story(story_mode, breaking, story.image_url):
+                    try:
+                        story_ok, story_id, story_status = publish_photo_story(
+                            story, page_id, fb_token, graph_version
+                        )
+                    except Exception as exc:  # story failure must never fail the feed post
+                        story_ok, story_id, story_status = (
+                            False,
+                            None,
+                            f"story_error: {str(exc)[:120]}",
+                        )
+                    story.story_status = story_status
+                    story.story_post_id = story_id
+                    if story_ok:
+                        stories_made += 1
+                elif (story_mode or "all").strip().lower() != "off" and not story.image_url:
+                    story.story_status = "skipped_no_image"
                 posted_at = datetime.now(timezone.utc).isoformat()
                 history["last_posted_at"] = posted_at
                 history.setdefault("posts", []).append({
@@ -201,6 +220,8 @@ def select_and_publish(
                     "source": story.source,
                     "posted_at": posted_at,
                     "post_id": post_id,
+                    "story_post_id": story.story_post_id,
+                    "story_status": story.story_status,
                     "category": _ensure_category(story),
                     "categories": story.categories,
                     "region": story.region,
@@ -210,7 +231,13 @@ def select_and_publish(
                     "ai_evaluated_at": story.ai_evaluated_at,
                 })
                 if pending_store is not None:
-                    pending_store.mark_published(story.link, post_id, now)
+                    pending_store.mark_published(
+                        story.link,
+                        post_id,
+                        now,
+                        story_post_id=story.story_post_id,
+                        story_status=story.story_status,
+                    )
             elif pending_store is not None:
                 pending_store.release_claim(story.link, fb_status)
         evaluated.append(story)
@@ -220,6 +247,7 @@ def select_and_publish(
         "fresh_candidates": len(fresh_candidates),
         "evaluated_candidates": len(evaluated),
         "posts_published": posts_made,
+        "stories_published": stories_made,
         "breaking_evaluated": breaking_evaluated,
         "cooldown_status": cooldown_reason,
         "ai_cache_hits": pending_store.stats.get("ai_cache_hits", 0) if pending_store else 0,

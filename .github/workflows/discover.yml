@@ -124,6 +124,7 @@ jobs:
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
       FB_POST_MODE: ${{ vars.FB_POST_MODE || 'photo' }}
+      FB_STORY_MODE: ${{ vars.FB_STORY_MODE || 'all' }}
       AUTO_POST: ${{ inputs.auto_post == 'false' && 'false' || 'true' }}
       MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '22' }}
       MIN_HOURS_BETWEEN_POSTS: ${{ vars.MIN_HOURS_BETWEEN_POSTS || '4' }}
