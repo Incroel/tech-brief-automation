@@ -23,6 +23,7 @@
     "GH_REF": "main"
   },
   "d1_databases": [
-    { "binding": "DB", "database_name": "techbrief-state", "database_id": "c0c4787a-f2eb-4a14-9065-bfb51df0347c" }
+    // Replace database_id with your D1 database id (see README.md) before deploying.
+    { "binding": "DB", "database_name": "techbrief-state", "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID" }
   ]
 }

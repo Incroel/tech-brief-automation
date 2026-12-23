@@ -66,16 +66,17 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: "Restore polling/pending state (actions/cache)"
+      - name: "Restore automation state (actions/cache)"
         id: statecache
         uses: actions/cache@v4
         with:
           path: |
             data/poll_state.json
             data/pending_candidates.json
-          key: poll-state-${{ github.run_id }}-disc
+            data/posted_history.json
+          key: techbrief-state-${{ github.run_id }}-disc
           restore-keys: |
-            poll-state-
+            techbrief-state-
 
       - name: "Install dependencies"
         run: python -m pip install -r requirements.txt
@@ -88,25 +89,15 @@ jobs:
           SOURCE_FILTER: ${{ inputs.sources }}
         run: python -m src.techbrief
 
-      - name: "Save polling/pending state to cache"
+      - name: "Save automation state to cache"
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
             data/poll_state.json
             data/pending_candidates.json
+            data/posted_history.json
           key: ${{ steps.statecache.outputs.cache-primary-key }}
-
-      - name: "Upload state artifact for publish job"
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: pending-state
-          path: |
-            data/poll_state.json
-            data/pending_candidates.json
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: "Discovery summary"
         if: always()
@@ -126,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
@@ -157,11 +148,16 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: "Download pending/polling state from discovery"
-        uses: actions/download-artifact@v5
+      - name: "Restore automation state (actions/cache)"
+        uses: actions/cache@v4
         with:
-          name: pending-state
-          path: data
+          path: |
+            data/poll_state.json
+            data/pending_candidates.json
+            data/posted_history.json
+          key: techbrief-state-${{ github.run_id }}-pub
+          restore-keys: |
+            techbrief-state-
 
       - name: "Install dependencies"
         run: python -m pip install -r requirements.txt
@@ -176,19 +172,8 @@ jobs:
           path: |
             data/poll_state.json
             data/pending_candidates.json
-          key: poll-state-${{ github.run_id }}-pub
-
-      - name: "Persist history + pending state"
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f data/posted_history.json data/pending_candidates.json data/poll_state.json
-          if git diff --cached --quiet; then
-            echo "No state changes to commit."
-            exit 0
-          fi
-          git commit -m "chore: update pending/history state [skip ci]"
-          git push
+            data/posted_history.json
+          key: techbrief-state-${{ github.run_id }}-pub
 
       - name: "Publish summary"
         if: always()

@@ -3,7 +3,9 @@
 __pycache__/
 *.py[cod]
 output/
-data/poll_state.json
-data/pending_candidates.json
+data/*.json
+!data/.gitkeep
+.env.*
+!.env.example
 .wrangler/
 cloudflare/techbrief-dispatch/node_modules/

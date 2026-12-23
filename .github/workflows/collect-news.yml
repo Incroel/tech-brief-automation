@@ -114,7 +114,7 @@ jobs:
           AUTO_POST: ${{ steps.config.outputs.auto_post }}
         run: |
           {
-            echo "## Stage 1/4 — Validate & test"
+            echo "## Stage 1/3 — Validate & test"
             echo ""
             echo "| Check | Value |"
             echo "|---|---|"
@@ -176,6 +176,14 @@ jobs:
       - name: "Install dependencies"
         run: python -m pip install -r requirements.txt
 
+      - name: "Restore posted history (actions/cache)"
+        uses: actions/cache@v4
+        with:
+          path: data/posted_history.json
+          key: techbrief-history-${{ github.run_id }}
+          restore-keys: |
+            techbrief-history-
+
       - name: "Show effective configuration (secret values masked)"
         run: |
           echo "::group::Effective configuration for this run"
@@ -202,6 +210,13 @@ jobs:
       - name: "Run collector (feeds → dedup → score → AI gate → Facebook)"
         id: run
         run: python -m src.techbrief
+
+      - name: "Save posted history (actions/cache)"
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/posted_history.json
+          key: techbrief-history-${{ github.run_id }}
 
       - name: "Extract run results"
         id: results
@@ -243,7 +258,7 @@ jobs:
           def cell(value, limit=90):
               return str(value if value is not None else "").replace("|", "/").replace("\n", " ")[:limit]
 
-          lines = ["## Stage 2/4 — Collect, AI gate & publish", ""]
+          lines = ["## Stage 2/3 — Collect, AI gate & publish", ""]
           report = pathlib.Path("output/news_candidates.json")
           if not report.exists():
               lines += ["> Collector produced no report file — see the log of the run step above.", ""]
@@ -289,7 +304,7 @@ jobs:
                   )
               lines += [
                   "",
-                  "**Next:** Stage 3 commits the updated `data/posted_history.json` (only if something was published); Stage 4 assembles the final report artifact.",
+                  "**Next:** Stage 3 assembles the final report artifact. Posted history was saved to the Actions cache by this job (no git commits).",
                   "",
               ]
           summary_path = os.environ["GITHUB_STEP_SUMMARY"]
@@ -304,89 +319,26 @@ jobs:
           if [ -d output ]; then
             cp -r output/. pipeline-state/output/
           fi
-          cp data/posted_history.json pipeline-state/posted_history.json
           find pipeline-state -type f | sort
 
-      - name: "Upload pipeline state (report + updated history)"
+      - name: "Upload run report output"
         if: always()
         uses: actions/upload-artifact@v5
         with:
           name: pipeline-state-${{ github.run_number }}
           path: pipeline-state/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 2
 
   # ---------------------------------------------------------------------------
-  # Stage 3 — only when something was actually published. This is the sole
-  # job with write access, and its only job is committing the history file.
-  # ---------------------------------------------------------------------------
-  persist:
-    name: "3 · Persist history"
-    needs: collect
-    if: ${{ needs.collect.outputs.posts_published != '' && needs.collect.outputs.posts_published != '0' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    outputs:
-      changed: ${{ steps.commit.outputs.changed }}
-      commit_sha: ${{ steps.commit.outputs.commit_sha }}
-    steps:
-      - name: "Check out repository"
-        uses: actions/checkout@v5
-
-      - name: "Download pipeline state from Stage 2"
-        uses: actions/download-artifact@v5
-        with:
-          name: pipeline-state-${{ github.run_number }}
-          path: pipeline-state
-
-      - name: "Apply updated posted history"
-        run: |
-          cp pipeline-state/posted_history.json data/posted_history.json
-          git diff --stat -- data/posted_history.json || true
-
-      - name: "Commit & push history update"
-        id: commit
-        run: |
-          if [ -n "$(git status --porcelain data/posted_history.json)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add data/posted_history.json
-            git commit -m "chore: update posted story history [skip ci]"
-            git push
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No history changes to commit."
-          fi
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: "Write stage summary"
-        if: always()
-        env:
-          CHANGED: ${{ steps.commit.outputs.changed }}
-          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
-        run: |
-          {
-            echo "## Stage 3/4 — Persist history"
-            echo ""
-            echo "| Result | Value |"
-            echo "|---|---|"
-            echo "| History file updated in repo | \`${CHANGED:-unknown}\` |"
-            echo "| Commit | \`$COMMIT_SHA\` |"
-            echo ""
-            echo "**Next:** Stage 4 writes the final run summary and uploads the review artifact."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # ---------------------------------------------------------------------------
-  # Stage 4 — terminal job. Runs even when Stage 3 was skipped (nothing
-  # published), so every successful run ends with one complete summary page
-  # and one nicely-named artifact.
+  # Stage 3 — terminal job. Runs whenever Stage 2 succeeded, so every
+  # successful run ends with one complete summary page and one
+  # nicely-named artifact. Posted history is persisted by Stage 2 to the
+  # Actions cache; no job commits state to git anymore.
   # ---------------------------------------------------------------------------
   report:
-    name: "4 · Final report"
-    needs: [collect, persist]
+    name: "3 · Final report"
+    needs: collect
     if: ${{ always() && needs.collect.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -404,9 +356,6 @@ jobs:
           POSTS_PUBLISHED: ${{ needs.collect.outputs.posts_published }}
           FRESH_CANDIDATES: ${{ needs.collect.outputs.fresh_candidates }}
           EVALUATED_CANDIDATES: ${{ needs.collect.outputs.evaluated_candidates }}
-          PERSIST_RESULT: ${{ needs.persist.result }}
-          PERSIST_CHANGED: ${{ needs.persist.outputs.changed }}
-          COMMIT_SHA: ${{ needs.persist.outputs.commit_sha }}
         run: |
           python3 - <<'PY'
           import json
@@ -414,15 +363,7 @@ jobs:
           import pathlib
 
           env = os.environ
-          repo = env.get("GITHUB_REPOSITORY", "")
           run_number = env.get("GITHUB_RUN_NUMBER", "?")
-          commit = env.get("COMMIT_SHA", "")
-          commit_label = f"[`{commit[:7]}`](https://github.com/{repo}/commit/{commit})" if commit and repo else "`-`"
-
-          if env.get("PERSIST_RESULT") == "success":
-              persist_detail = f"committed to `main` ({commit_label})" if env.get("PERSIST_CHANGED") == "true" else "ran, history already up to date"
-          else:
-              persist_detail = "skipped — nothing was published this run, so history is unchanged"
 
           lines = [
               f"## Run #{run_number} — complete",
@@ -434,8 +375,7 @@ jobs:
               "| 1 · Validate & test | passed (otherwise Stage 2 would not have run) |",
               f"| 2 · Collect, AI gate & publish | success — {env.get('POSTS_PUBLISHED', '?')} post(s) published, "
               f"{env.get('EVALUATED_CANDIDATES', '?')} evaluated, {env.get('FRESH_CANDIDATES', '?')} fresh |",
-              f"| 3 · Persist history | {persist_detail} |",
-              "| 4 · Final report | this summary |",
+              "| 3 · Final report | this summary |",
               "",
               "### What happens next",
               "",
@@ -468,4 +408,4 @@ jobs:
           name: tech-brief-review-${{ github.run_number }}
           path: pipeline-state/output/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 2
