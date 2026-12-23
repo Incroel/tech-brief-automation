@@ -1,0 +1,66 @@
+# Project Log — The Tech Brief Automation
+
+Chronological milestones for features, configuration, fixes, and
+verification. Runtime state is persisted in the GitHub Actions cache
+(not committed); this log records project history only.
+
+---
+
+## 2026-11-29 — Initial build and full automation
+
+- RSS/Atom collector over `feeds.txt` with URL normalization, keyword/
+  recency scoring, and Markdown/JSON candidate reports; CI unit tests.
+- Cross-run deduplication: rolling 14-day posted history, fuzzy title
+  matching, posting cooldown and score thresholds, `AUTO_POST` toggle
+  (off locally by default).
+- Facebook publishing via the Meta Graph API with the Page token passed
+  in the `Authorization` header; unapproved/fallback drafts are never
+  auto-published.
+- Local `.env` loading for development; `.env.example` kept to empty
+  placeholders (real credentials belong only in runtime secrets).
+- AI provider migrated from Google Gemini to OpenRouter
+  (`openrouter/free` default) with structured JSON evaluation,
+  reasoning-token headroom, and graceful degradation when no key is
+  configured.
+- First live Facebook auto-publish verified end-to-end.
+
+## 2026-12-13 — Four-stage CI pipeline
+
+- `collect-news.yml` split into Validate → Collect/AI/publish → Persist
+  → Report with named jobs, per-job timeouts, least-privilege
+  permissions, and a manual `auto_post` dry-run input.
+- Action versions bumped; summaries publish feed status, candidate
+  scores, and AI decisions per run.
+
+## 2026-12-14 — Schedule reliability and external dispatcher
+
+- Diagnosed missed GitHub scheduled triggers (best-effort scheduler;
+  top-of-hour congestion) and mitigated with minute-offset cron plus a
+  Cloudflare Worker dispatcher (`cloudflare/techbrief-dispatch/`) that
+  header-checks feeds every minute and dispatches discovery only when
+  sources change, with a ~4h regular digest.
+- Photo posts: approved stories publish as downloaded-image posts with
+  caption, hashtags, and image credit (no outbound link), falling back
+  to link shares on any image failure.
+
+## 2026-12-14 — Near-real-time discovery lane
+
+- `discover.yml`: incremental conditional-GET discovery (no AI) into a
+  persistent pending queue with corroboration tracking and AI-result
+  caching, followed by a publish job for breaking candidates and
+  regular digests.
+- Breaking lane: strong headline signals publish alone; moderate
+  signals require independent corroboration or a first-party release
+  announcement. Vendor benchmark claims stay attributed.
+
+## 2026-12-23 — Pre-public hardening
+
+- Runtime state moved off git: posted history, pending queue, and
+  polling state now persist in the GitHub Actions cache between runs;
+  workflows run read-only and create no bot commits.
+- Repository prepared for public release: documentation polished,
+  PolyForm Noncommercial license added, secret scanning enabled,
+  internal identifiers removed from tracked configuration.
+- Operator checklist before opening visibility: rotate any credential
+  that was ever committed in error, confirm GitHub secret values, and
+  throttle dispatcher frequency.
