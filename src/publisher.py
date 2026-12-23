@@ -153,31 +153,6 @@ def photo_caption(story: Story) -> str:
     return caption
 
 
-STORY_CAPTION_LIMIT = 220
-
-
-def story_caption(story: Story) -> str:
-    """Short caption for a photo story: headline + hashtags, word-truncated."""
-    text = " ".join((story.title or "").split())
-    tags = "#TechNews #Technology"
-    if tags in text:
-        combined = text
-        if len(combined) <= STORY_CAPTION_LIMIT:
-            return combined
-        cut = combined[: STORY_CAPTION_LIMIT - 1]
-        if " " in cut:
-            cut = cut.rsplit(" ", 1)[0]
-        return cut + "\u2026"
-    combined = f"{text} {tags}".strip()
-    if len(combined) <= STORY_CAPTION_LIMIT:
-        return combined
-    budget = STORY_CAPTION_LIMIT - len(tags) - 1
-    cut = text[:budget]
-    if " " in cut:
-        cut = cut.rsplit(" ", 1)[0]
-    return f"{cut} {tags}".strip()
-
-
 def should_publish_story(mode: str, breaking: bool, image_url: str | None) -> bool:
     """FB_STORY_MODE gate: all | breaking | off. A story needs a public image URL."""
     normalized = (mode or "all").strip().lower()
@@ -196,21 +171,33 @@ def publish_photo_story(
     access_token: str,
     graph_version: str = DEFAULT_GRAPH_VERSION,
 ) -> tuple[bool, str | None, str]:
-    """Publish a photo story for an approved story via POST /{page}/photo_stories.
+    """Publish a photo story for an approved story (Meta two-step flow).
 
-    Uses the publicly reachable image URL (feed image or resolved og:image).
-    Failure is reported to the caller and must never fail the feed post.
+    1. Upload the image to POST /{page}/photos with published=false.
+    2. POST /{page}/photo_stories with the resulting photo_id.
+    A photo already used in a published post cannot be reused for a story,
+    so the feed-post upload cannot be recycled here. Failure is reported
+    to the caller and must never fail the feed post.
     """
-    if not story.image_url:
+    image_bytes, content_type = story_image_bytes(story)
+    if not image_bytes or content_type not in IMAGE_EXTENSIONS:
         return False, None, "skipped_no_image"
     effective_token = resolve_page_token(page_id, access_token, graph_version)
     base = (
         f"https://graph.facebook.com/{urllib.parse.quote(graph_version, safe='')}/"
         f"{urllib.parse.quote(page_id, safe='')}"
     )
-    body = urllib.parse.urlencode(
-        {"url": story.image_url, "caption": story_caption(story)}
-    ).encode("utf-8")
+    upload_body, multipart_type = encode_multipart(
+        "", image_bytes, content_type, published=False
+    )
+    ok, photo_id, status = _fb_post(
+        f"{base}/photos", upload_body, multipart_type, effective_token
+    )
+    if not ok:
+        return False, None, status
+    if not photo_id:
+        return False, None, "story_upload_no_photo_id"
+    body = urllib.parse.urlencode({"photo_id": photo_id}).encode("utf-8")
     ok, story_id, status = _fb_post(
         f"{base}/photo_stories",
         body,
@@ -222,7 +209,12 @@ def publish_photo_story(
     return False, None, status
 
 
-def encode_multipart(message: str, data: bytes, content_type: str) -> tuple[bytes, str]:
+def encode_multipart(
+    message: str,
+    data: bytes,
+    content_type: str,
+    published: bool | None = None,
+) -> tuple[bytes, str]:
     boundary = f"----TechBrief{uuid.uuid4().hex}"
     filename = f"image{IMAGE_EXTENSIONS[content_type]}"
     parts: list[bytes] = [
@@ -235,8 +227,15 @@ def encode_multipart(message: str, data: bytes, content_type: str) -> tuple[byte
         f"Content-Type: {content_type}\r\n\r\n".encode(),
         data,
         b"\r\n",
-        f"--{boundary}--\r\n".encode(),
     ]
+    if published is not None:
+        parts += [
+            f"--{boundary}\r\n".encode(),
+            b'Content-Disposition: form-data; name="published"\r\n\r\n',
+            ("true" if published else "false").encode(),
+            b"\r\n",
+        ]
+    parts.append(f"--{boundary}--\r\n".encode())
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
@@ -255,7 +254,7 @@ def _fb_post(
     try:
         with urllib.request.urlopen(request, timeout=45) as response:  # nosec B310
             data = json.loads(response.read().decode("utf-8"))
-        post_id = str(data.get("id", "")).strip() or None
+        post_id = str(data.get("id") or data.get("post_id") or "").strip() or None
         return True, post_id, "ok"
     except urllib.error.HTTPError as exc:
         detail = ""
