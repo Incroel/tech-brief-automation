@@ -49,7 +49,7 @@ npx wrangler d1 execute techbrief-state --file=./schema.sql
 
 ```bash
 npx wrangler deploy
-curl https://techbrief-dispatch.rohanpoudel72.workers.dev/health
+curl https://techbrief-dispatch.<your-subdomain>.workers.dev/health
 # -> { "ok": true, "token_configured": true, "db_configured": true, ... }
 ```
 
@@ -62,7 +62,7 @@ with no automatic trigger. Until D1 is bound, ticks use the legacy fallback
 
 ```bash
 # Force a regular digest dispatch now:
-curl -X POST https://techbrief-dispatch.rohanpoudel72.workers.dev/dispatch \
+curl -X POST https://techbrief-dispatch.<your-subdomain>.workers.dev/dispatch \
   -H "Authorization: Bearer <GITHUB_TOKEN>"
 ```
 
