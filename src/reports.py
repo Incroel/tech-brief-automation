@@ -72,6 +72,8 @@ def write_outputs(
             f"- **AI decision note:** {story.ai_reason or 'None'}",
             f"- **Facebook post status:** {story.post_status}",
             f"- **Facebook post ID:** {story.post_id or 'None'}",
+            f"- **Facebook story status:** {story.story_status or 'not_attempted'}",
+            f"- **Facebook story ID:** {story.story_post_id or 'None'}",
             "",
             "### RSS summary",
             story.summary or "No summary supplied.",

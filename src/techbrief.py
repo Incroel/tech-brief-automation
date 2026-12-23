@@ -157,6 +157,9 @@ def main() -> int:
     page_id = os.getenv("FB_PAGE_ID", "").strip()
     fb_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
     graph_version = os.getenv("FB_GRAPH_VERSION", DEFAULT_GRAPH_VERSION).strip() or DEFAULT_GRAPH_VERSION
+    story_mode = (os.getenv("FB_STORY_MODE", "all") or "all").strip().lower()
+    if story_mode not in {"all", "breaking", "off"}:
+        story_mode = "all"
 
     publish_pending_mode = "--publish-pending" in sys.argv
     discovery_only = env_bool("DISCOVERY_ONLY", default=False)
@@ -210,6 +213,7 @@ def main() -> int:
         diversity_penalty=diversity_penalty,
         pending_store=pending_store,
         pending_min_score=pending_min_score,
+        story_mode=story_mode,
         run_id=run_id,
     )
 

@@ -74,7 +74,9 @@ flowchart LR
    40–60 word caption. Nothing auto-posts on AI failure or rejection.
 5. **Publish to Facebook** — approved stories post as photo posts (story
    image + caption + hashtags + image credit, no outbound link), falling
-   back to a link-share post when no usable image exists.
+   back to a link-share post when no usable image exists. Every approved
+   post also publishes a photo Story (`FB_STORY_MODE`: `all` default,
+   `breaking`, or `off`).
 
 Runtime state (posted history, pending queue, polling state) is persisted
 in the GitHub Actions cache between runs — never committed to git.
@@ -119,7 +121,8 @@ Add these repository secrets under
 | `FB_PAGE_ACCESS_TOKEN` | Page token with `pages_manage_posts`, `pages_read_engagement`, `pages_show_list` |
 
 Optional repository variables (`AUTO_POST`, `OPENROUTER_MODEL`,
-`FB_POST_MODE`, score/cooldown thresholds, breaking-lane bars) are
+`FB_POST_MODE`, `FB_STORY_MODE`, score/cooldown thresholds,
+breaking-lane bars) are
 documented with defaults in [`.env.example`](.env.example). Never commit
 a real `.env` file.
 

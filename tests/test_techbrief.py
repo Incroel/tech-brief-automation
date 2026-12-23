@@ -11,6 +11,7 @@ from unittest.mock import patch
 from src.feeds import _collect_one_feed, _filter_hf_models, _filter_openrouter_models
 from src.metrics import build_metrics, percentile
 from src.pending import PendingStore, content_hash
+from src.publisher import publish_photo_story, should_publish_story, story_caption
 from src.state import (
     is_due,
     load_poll_state,
@@ -749,6 +750,125 @@ class TechBriefTests(unittest.TestCase):
         self.assertIn(b"Image credit: TechCrunch", body)
         self.assertEqual(post_request.get_header("Authorization"), "Bearer page-token-xyz")
         self.assertNotIn("token", post_request.full_url.lower())
+
+    def test_story_caption_shortens_long_titles_and_keeps_hashtags(self):
+        short = Story("Big launch today", "https://a.example/s", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10)
+        self.assertEqual(story_caption(short), "Big launch today #TechNews #Technology")
+
+        long_story = Story("A very long headline about a major technology announcement today ", "https://a.example/s", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10)
+        long_story.title = "word " * 60
+        caption = story_caption(long_story)
+        self.assertLessEqual(len(caption), 220)
+        self.assertTrue(caption.endswith("#TechNews #Technology"))
+
+    def test_should_publish_story_modes(self):
+        url = "https://img.example/x.jpg"
+        self.assertTrue(should_publish_story("all", False, url))
+        self.assertTrue(should_publish_story("all", True, url))
+        self.assertTrue(should_publish_story("breaking", True, url))
+        self.assertFalse(should_publish_story("breaking", False, url))
+        self.assertFalse(should_publish_story("off", True, url))
+        self.assertFalse(should_publish_story("all", True, None))
+        self.assertFalse(should_publish_story("all", True, ""))
+        self.assertTrue(should_publish_story(" ALL ", False, url))
+        self.assertFalse(should_publish_story("garbage", True, url))
+
+    def test_publish_photo_story_posts_url_with_bearer_header(self):
+        story = Story("Big launch today", "https://a.example/s", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10, image_url="https://img.example/story.jpg")
+        captured_requests = []
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if "fields=access_token" in req.full_url:
+                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
+            return _FakeHTTPResponse({"id": "story_123"})
+
+        with patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen):
+            ok, story_id, status = publish_photo_story(story, "123", "system-token")
+
+        self.assertTrue(ok)
+        self.assertEqual(story_id, "story_123")
+        self.assertEqual(status, "published_story")
+        post_request = captured_requests[-1]
+        self.assertTrue(post_request.full_url.endswith("/photo_stories"))
+        self.assertEqual(post_request.get_header("Authorization"), "Bearer page-token-xyz")
+        self.assertNotIn("token", post_request.full_url.lower())
+        form = urllib.parse.parse_qs(post_request.data.decode("utf-8"))
+        self.assertEqual(form["url"], ["https://img.example/story.jpg"])
+        self.assertIn("Big launch today", form["caption"][0])
+
+    def test_publish_photo_story_failure_returns_status_without_raising(self):
+        story = Story("Big launch today", "https://a.example/s", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10, image_url="https://img.example/story.jpg")
+
+        def fake_urlopen(req, timeout=30):
+            if "fields=access_token" in req.full_url:
+                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
+            raise urllib.error.HTTPError(
+                req.full_url, 403, "Forbidden", {},
+                io.BytesIO(b'{"error": {"message": "no story permission"}}'),
+            )
+
+        with patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen):
+            ok, story_id, status = publish_photo_story(story, "123", "system-token")
+
+        self.assertFalse(ok)
+        self.assertIsNone(story_id)
+        self.assertTrue(status.startswith("fb_http_403"))
+        self.assertIn("no story permission", status)
+
+    def test_pipeline_publishes_story_for_every_approved_post(self):
+        story = Story("NVIDIA announces new GPU", "https://a.example/gpu", "Src", "2026-11-29T10:00:00+00:00", "Specs details", 14, image_url="https://img.example/gpu.jpg")
+        history = {"last_posted_at": None, "posts": []}
+
+        with patch("src.pipeline.generate_ai_caption", return_value=("Caption text.", "approved", "ok")), \
+             patch("src.pipeline.publish_to_facebook", return_value=(True, "123_999", "published_photo")), \
+             patch("src.pipeline.publish_photo_story", return_value=(True, "story_777", "published_story")):
+            evaluated, summary = select_and_publish(
+                stories=[story],
+                history=history,
+                auto_post=True,
+                min_post_score=6,
+                min_hours_between_posts=4,
+                max_posts_per_run=1,
+                max_ai_candidates=5,
+                page_id="123",
+                fb_token="tok",
+                graph_version="v21.0",
+                story_mode="all",
+            )
+
+        self.assertEqual(summary["posts_published"], 1)
+        self.assertEqual(summary["stories_published"], 1)
+        self.assertEqual(story.story_post_id, "story_777")
+        self.assertEqual(history["posts"][0]["story_status"], "published_story")
+        self.assertEqual(history["posts"][0]["story_post_id"], "story_777")
+
+    def test_pipeline_story_failure_does_not_fail_feed_post(self):
+        story = Story("NVIDIA announces new GPU", "https://a.example/gpu", "Src", "2026-11-29T10:00:00+00:00", "Specs details", 14, image_url="https://img.example/gpu.jpg")
+        history = {"last_posted_at": None, "posts": []}
+
+        with patch("src.pipeline.generate_ai_caption", return_value=("Caption text.", "approved", "ok")), \
+             patch("src.pipeline.publish_to_facebook", return_value=(True, "123_999", "published_photo")), \
+             patch("src.pipeline.publish_photo_story", return_value=(False, None, "fb_http_403: denied")):
+            evaluated, summary = select_and_publish(
+                stories=[story],
+                history=history,
+                auto_post=True,
+                min_post_score=6,
+                min_hours_between_posts=4,
+                max_posts_per_run=1,
+                max_ai_candidates=5,
+                page_id="123",
+                fb_token="tok",
+                graph_version="v21.0",
+                story_mode="all",
+            )
+
+        self.assertEqual(summary["posts_published"], 1)
+        self.assertEqual(summary["stories_published"], 0)
+        self.assertEqual(story.post_status, "published_photo")
+        self.assertEqual(story.story_status, "fb_http_403: denied")
+        self.assertIsNone(story.story_post_id)
 
     def test_publish_falls_back_to_link_when_no_image_available(self):
         story = Story("Title", "https://a.example/story", "Src", "2026-11-29T10:00:00+00:00", "Sum", 10, ai_caption="Valid caption for Facebook.\n\n#AI", ai_status="approved")

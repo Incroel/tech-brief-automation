@@ -18,6 +18,8 @@ class Story:
     ai_reason: str | None = None
     post_status: str = "not_attempted"
     post_id: str | None = None
+    story_status: str = ""
+    story_post_id: str | None = None
     category: str = ""
     categories: list[str] = field(default_factory=list)
     region: str = ""

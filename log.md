@@ -64,3 +64,14 @@ verification. Runtime state is persisted in the GitHub Actions cache
 - Operator checklist before opening visibility: rotate any credential
   that was ever committed in error, confirm GitHub secret values, and
   throttle dispatcher frequency.
+
+### Facebook Stories + faster breaking lane
+
+- Every approved post now also publishes a photo Story
+  (`POST /{page_id}/photo_stories`, public image URL, shortened
+  headline caption) controlled by `FB_STORY_MODE`
+  (`all` default / `breaking` / `off`); story failures are isolated
+  from the feed post and recorded as story status/id.
+- Operations tuning via repository variables: regular cooldown
+  2 hours, breaking cooldown 10 minutes (breaking lane already
+  bypasses the regular cooldown).
