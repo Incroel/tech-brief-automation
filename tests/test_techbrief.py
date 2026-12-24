@@ -1590,6 +1590,7 @@ class TechBriefTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
+            patch("src.publisher.story_images", return_value=[]),
             patch("src.publisher.render_feed_card", return_value=(None, None)),
             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
@@ -1934,6 +1935,55 @@ class TechBriefTests(unittest.TestCase):
         self.assertEqual(feed_ctype, "image/jpeg")
         with Image.open(io.BytesIO(feed_bytes)) as img3:
             self.assertEqual(img3.size, (FEED_WIDTH, FEED_HEIGHT))
+
+    def test_publish_multi_photo_uses_attached_media(self):
+        story = Story(
+            "Launch event roundup",
+            "https://a.example/roundup",
+            "TechCrunch",
+            "2026-12-23T10:00:00+00:00",
+            "Multiple photos from the event.",
+            30,
+            ai_caption="Event recap with multiple photos.",
+            ai_status="approved",
+        )
+        images = [
+            ("https://img.example/1.jpg", b"\xff\xd8\xff\xe0img1", "image/jpeg"),
+            ("https://img.example/2.jpg", b"\xff\xd8\xff\xe0img2", "image/jpeg"),
+            ("https://img.example/3.jpg", b"\xff\xd8\xff\xe0img3", "image/jpeg"),
+        ]
+        captured_requests = []
+        upload_seq = iter(["m1", "m2", "m3"])
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if "fields=access_token" in req.full_url:
+                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
+            if req.full_url.endswith("/photos"):
+                return _FakeHTTPResponse({"id": next(upload_seq)})
+            return _FakeHTTPResponse({"id": "123_multi"})
+
+        with (
+            patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
+            patch("src.publisher.story_images", return_value=images),
+            patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            ok, post_id, status = publish_to_facebook(story, "123", "system-token")
+
+        self.assertTrue(ok)
+        self.assertEqual(post_id, "123_multi")
+        self.assertEqual(status, "published_multi_photo_3")
+        post_requests = [r for r in captured_requests if r.get_method() == "POST"]
+        self.assertEqual(len(post_requests), 4)
+        for req in post_requests[:3]:
+            self.assertTrue(req.full_url.endswith("/photos"))
+            self.assertIn(b"false", req.data)
+        feed_req = post_requests[3]
+        self.assertTrue(feed_req.full_url.endswith("/feed"))
+        form = urllib.parse.parse_qs(feed_req.data.decode("utf-8"))
+        self.assertEqual(json.loads(form["attached_media[0]"][0]), {"media_fbid": "m1"})
+        self.assertEqual(json.loads(form["attached_media[1]"][0]), {"media_fbid": "m2"})
+        self.assertEqual(json.loads(form["attached_media[2]"][0]), {"media_fbid": "m3"})
 
 
 if __name__ == "__main__":
