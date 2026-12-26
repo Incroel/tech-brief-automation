@@ -68,7 +68,7 @@ jobs:
 
       - name: "Restore automation state (actions/cache)"
         id: statecache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             data/poll_state.json
@@ -91,7 +91,7 @@ jobs:
 
       - name: "Save automation state to cache"
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             data/poll_state.json
@@ -154,7 +154,7 @@ jobs:
           cache: "pip"
 
       - name: "Restore automation state (actions/cache)"
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             data/poll_state.json
@@ -172,7 +172,7 @@ jobs:
 
       - name: "Save updated state to cache"
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             data/poll_state.json
