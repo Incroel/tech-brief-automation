@@ -48,7 +48,7 @@ jobs:
       auto_post: ${{ steps.config.outputs.auto_post }}
     steps:
       - name: "Check out repository"
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: "Set up Python 3.12"
         uses: actions/setup-python@v6
@@ -180,7 +180,7 @@ jobs:
       LOOKBACK_HOURS: "24"
     steps:
       - name: "Check out repository"
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: "Set up Python 3.12"
         uses: actions/setup-python@v6
