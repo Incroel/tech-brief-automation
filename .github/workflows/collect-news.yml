@@ -90,17 +90,27 @@ jobs:
           echo "Effective AUTO_POST=$effective (from $source)"
           echo "auto_post=$effective" >> "$GITHUB_OUTPUT"
 
-      - name: "Check required secrets are configured (values never printed)"
+      - name: "Check publishing configuration (secret values never printed)"
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
         run: |
-          for name in OPENROUTER_API_KEY FB_PAGE_ID FB_PAGE_ACCESS_TOKEN; do
+          if [ -n "$GEMINI_API_KEY" ] && [ -n "$GEMINI_MODEL" ]; then
+            echo "Gemini: configured"
+          elif [ -n "$GEMINI_API_KEY" ] || [ -n "$GEMINI_MODEL" ]; then
+            echo "::warning::Gemini needs both GEMINI_API_KEY and GEMINI_MODEL"
+          fi
+          if [ -z "$OPENROUTER_API_KEY" ] && { [ -z "$GEMINI_API_KEY" ] || [ -z "$GEMINI_MODEL" ]; }; then
+            echo "::warning::No AI provider configured — no automatic posting"
+          fi
+          for name in OPENROUTER_API_KEY GEMINI_API_KEY FB_PAGE_ID FB_PAGE_ACCESS_TOKEN; do
             if [ -n "${!name}" ]; then
               echo "$name: configured"
             else
-              echo "::warning::$name is NOT set — dependent steps will degrade safely (no AI / no posting)"
+              echo "$name: NOT set"
             fi
           done
 
@@ -144,9 +154,13 @@ jobs:
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      GEMINI_PICK_IMAGE: ${{ vars.GEMINI_PICK_IMAGE || 'false' }}
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
       FB_POST_MODE: ${{ vars.FB_POST_MODE || 'photo' }}
+      FB_MAX_POST_IMAGES: ${{ vars.FB_MAX_POST_IMAGES || '5' }}
       FB_STORY_MODE: ${{ vars.FB_STORY_MODE || 'all' }}
       AUTO_POST: ${{ needs.validate.outputs.auto_post }}
       MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '22' }}
@@ -190,6 +204,7 @@ jobs:
           echo "::group::Effective configuration for this run"
           echo "AUTO_POST              = $AUTO_POST"
           echo "OPENROUTER_MODEL       = $OPENROUTER_MODEL"
+          echo "GEMINI_MODEL           = $GEMINI_MODEL"
           echo "MIN_POST_SCORE         = $MIN_POST_SCORE"
           echo "MIN_HOURS_BETWEEN_POSTS = $MIN_HOURS_BETWEEN_POSTS"
           echo "MAX_POSTS_PER_RUN      = $MAX_POSTS_PER_RUN"
@@ -199,7 +214,7 @@ jobs:
           echo "BREAKING_COOLDOWN_MINUTES = $BREAKING_COOLDOWN_MINUTES"
           echo "BREAKING_MIN_INDEPENDENT_SOURCES = $BREAKING_MIN_INDEPENDENT_SOURCES"
           echo "LOOKBACK_HOURS         = $LOOKBACK_HOURS"
-          for name in OPENROUTER_API_KEY FB_PAGE_ID FB_PAGE_ACCESS_TOKEN; do
+          for name in OPENROUTER_API_KEY GEMINI_API_KEY FB_PAGE_ID FB_PAGE_ACCESS_TOKEN; do
             if [ -n "${!name}" ]; then
               echo "$name: configured"
             else

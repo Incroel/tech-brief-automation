@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -1339,6 +1340,79 @@ class TechBriefTests(unittest.TestCase):
         )
         self.assertNotIn("token", post_request.full_url.lower())
 
+    def test_photo_post_uses_gemini_lead_or_falls_back_to_rss_image(self):
+        from PIL import Image
+
+        urls = ["https://img.example/rss.png", "https://img.example/hero.png"]
+        images = {}
+        for url, color in zip(urls, ("red", "blue"), strict=True):
+            with io.BytesIO() as output:
+                Image.new("RGB", (640, 320), color).save(
+                    output, "PNG", compress_level=0
+                )
+                images[url] = (output.getvalue(), "image/png")
+
+        for model_reply, expected in (("2", urls[1]), ("99", urls[0])):
+            story = Story(
+                "A new developer tool",
+                "https://example.com/tool",
+                "TechCrunch",
+                "2026-11-29T10:00:00+00:00",
+                "A new release.",
+                25,
+                image_url=urls[0],
+                ai_caption="A valid caption about the launch today.",
+                ai_status="approved",
+            )
+            model_response = _FakeHTTPResponse(
+                {"choices": [{"message": {"content": model_reply}}]}
+            )
+            with (
+                self.subTest(model_reply=model_reply),
+                patch.dict(
+                    os.environ,
+                    {
+                        "FB_POST_MODE": "photo",
+                        "FB_MAX_POST_IMAGES": "1",
+                        "GEMINI_PICK_IMAGE": "true",
+                        "GEMINI_API_KEY": "gemini-key",
+                        "GEMINI_MODEL": "gemini-3.1-flash-lite",
+                    },
+                    clear=True,
+                ),
+                patch("src.publisher.fetch_article_images", return_value=[urls[1]]),
+                patch("src.publisher.download_image", side_effect=images.__getitem__),
+                patch(
+                    "src.ai.urllib.request.urlopen", return_value=model_response
+                ) as vision,
+                patch("src.publisher.resolve_page_token", return_value="page-token"),
+                patch(
+                    "src.publisher._fb_post", return_value=(True, "post", "ok")
+                ) as post,
+            ):
+                self.assertEqual(
+                    publish_to_facebook(story, "123", "token"),
+                    (True, "post", "published_photo"),
+                )
+                self.assertEqual(story.image_url, expected)
+                self.assertEqual(post.call_count, 1)
+                self.assertIn(images[expected][0], post.call_args.args[1])
+                vision.assert_called_once()
+                request = vision.call_args.args[0]
+                content = json.loads(request.data)["messages"][1]["content"]
+                previews = [
+                    part["image_url"]["url"]
+                    for part in content
+                    if part["type"] == "image_url"
+                ]
+                self.assertEqual(len(previews), 2)
+                for preview in previews:
+                    self.assertTrue(preview.startswith("data:image/jpeg;base64,"))
+                    with Image.open(
+                        io.BytesIO(base64.b64decode(preview.split(",", 1)[1]))
+                    ) as image:
+                        self.assertEqual(image.size, (512, 256))
+
     def test_should_publish_story_modes(self):
         url = "https://img.example/x.jpg"
         self.assertTrue(should_publish_story("all", False, url))
@@ -1756,7 +1830,7 @@ class TechBriefTests(unittest.TestCase):
                     "OPENROUTER_API_KEY": "or-key",
                     "OPENROUTER_MODEL": "bad/model:free,openrouter/free",
                 },
-                clear=False,
+                clear=True,
             ),
             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
@@ -1772,6 +1846,75 @@ class TechBriefTests(unittest.TestCase):
                 "https://openrouter.ai/api/v1/chat/completions",
             ],
         )
+
+    def test_generate_ai_caption_uses_gemini_and_falls_back_only_on_failure(self):
+        story = Story(
+            "OpenAI launches new tool",
+            "https://example.com/tool",
+            "TechCrunch",
+            "2026-11-29T10:00:00+00:00",
+            "OpenAI released a new developer tool today with lower latency.",
+            12,
+        )
+        caption = "OpenAI released a developer tool today with lower latency."
+        approval = json.dumps(
+            {"approved": True, "reason": "Announcement", "caption": caption}
+        )
+        refusal = '{"approved": false, "reason": "Rumor"}'
+        approved = _FakeHTTPResponse({"choices": [{"message": {"content": approval}}]})
+        rejected = _FakeHTTPResponse({"choices": [{"message": {"content": refusal}}]})
+        rate_limit = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com",
+            429,
+            "Rate limit",
+            {},
+            io.BytesIO(),
+        )
+        for first_response, openrouter_key, expected_status, expected_calls in (
+            (approved, "", "approved", 1),
+            (rejected, "or-key", "rejected_by_ai", 1),
+            (rate_limit, "or-key", "approved", 2),
+        ):
+            with (
+                self.subTest(status=expected_status, calls=expected_calls),
+                patch.dict(
+                    os.environ,
+                    {
+                        "GEMINI_API_KEY": "gemini-key",
+                        "GEMINI_MODEL": "gemini-3.1-flash-lite",
+                        "OPENROUTER_API_KEY": openrouter_key,
+                    },
+                    clear=True,
+                ),
+                patch(
+                    "src.ai.urllib.request.urlopen",
+                    side_effect=[first_response, approved],
+                ) as urlopen,
+            ):
+                result, status, _ = generate_ai_caption(story)
+                self.assertEqual(status, expected_status)
+                self.assertEqual(urlopen.call_count, expected_calls)
+                gemini_request = urlopen.call_args_list[0].args[0]
+                self.assertEqual(
+                    gemini_request.full_url,
+                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                )
+                self.assertEqual(
+                    gemini_request.get_header("Authorization"), "Bearer gemini-key"
+                )
+                self.assertEqual(
+                    json.loads(gemini_request.data)["model"], "gemini-3.1-flash-lite"
+                )
+                if expected_calls == 2:
+                    router_request = urlopen.call_args_list[1].args[0]
+                    self.assertEqual(
+                        router_request.full_url,
+                        "https://openrouter.ai/api/v1/chat/completions",
+                    )
+                    self.assertEqual(
+                        router_request.get_header("Authorization"), "Bearer or-key"
+                    )
+                self.assertEqual(result, caption if status == "approved" else None)
 
     def test_story_image_bytes_skips_reused_url_and_hash(self):
         banner_bytes = b"\xff\xd8\xff\xe0technode-banner"

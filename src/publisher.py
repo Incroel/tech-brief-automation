@@ -14,11 +14,13 @@ import urllib.request
 import uuid
 from typing import Any
 
+from .ai import GEMINI_IMAGE_LIMIT, pick_story_image
 from .config import (
     DEFAULT_GRAPH_VERSION,
     IMAGE_EXTENSIONS,
     MAX_HTML_BYTES,
     MAX_IMAGE_BYTES,
+    env_bool,
 )
 from .models import Story
 from .story_card import render_feed_card, render_story_card
@@ -452,16 +454,18 @@ def story_images(
     Checks RSS image first, then og:image / article <img> candidates.
     Rejects images already used in history or duplicated within this post.
     """
+    rank_images = env_bool("GEMINI_PICK_IMAGE")
+    candidate_limit = max(max_images, GEMINI_IMAGE_LIMIT) if rank_images else max_images
     candidates: list[str] = []
     if story.image_url:
         candidates.append(story.image_url)
-    candidates.extend(fetch_article_images(story.link, max_urls=max_images * 3))
+    candidates.extend(fetch_article_images(story.link, max_urls=candidate_limit * 3))
 
     collected: list[tuple[str, bytes, str]] = []
     seen_urls: set[str] = set(used_image_urls or ())
     seen_hashes: set[str] = set(used_image_hashes or ())
     for url in candidates:
-        if len(collected) >= max_images:
+        if len(collected) >= candidate_limit:
             break
         norm = normalize_url(url)
         if norm and norm in seen_urls:
@@ -477,10 +481,14 @@ def story_images(
         seen_urls.add(norm)
         seen_hashes.add(digest)
         collected.append((url, data, content_type))
+    if rank_images and len(collected) > 1:
+        lead_index = pick_story_image(story, [data for _, data, _ in collected])
+        if lead_index is not None:
+            collected.insert(0, collected.pop(lead_index))
     if collected:
         story.image_url = collected[0][0]
         story.image_hash = image_sha256(collected[0][1])
-    return collected
+    return collected[:max_images]
 
 
 def publish_multi_photo(
@@ -548,7 +556,9 @@ def publish_to_facebook(
     if mode == "photo":
         is_article_photo = image_bytes is not None
         if image_bytes is None:
-            max_images = max(1, int(os.getenv("FB_MAX_POST_IMAGES", "5") or "5"))
+            max_images = 5
+            with contextlib.suppress(ValueError):
+                max_images = max(1, int(os.getenv("FB_MAX_POST_IMAGES", "5")))
             collected = story_images(
                 story, used_image_urls, used_image_hashes, max_images=max_images
             )

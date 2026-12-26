@@ -45,7 +45,7 @@ flowchart LR
     DIS[discover.yml<br/>incremental discovery]
     QUEUE[(Pending queue<br/>Actions cache)]
     PUB[Publish pending<br/>breaking + digest]
-    AI[OpenRouter AI gate]
+    AI[AI editorial gate]
     FB[Facebook photo post<br/>link-share fallback]
     MANUAL[collect-news.yml<br/>manual full run]
 
@@ -69,7 +69,7 @@ flowchart LR
    moderate signals corroborated by at least two independent sources)
    publish immediately subject to cooldown; regular candidates publish
    from the pending queue on the normal cooldown.
-4. **AI gate** — OpenRouter evaluates shortlisted candidates for
+4. **AI gate** — OpenRouter or Google Gemini evaluates shortlisted candidates for
    verification and rumor/deal/stub rejection, and drafts a neutral
    40–60 word caption. Nothing auto-posts on AI failure or rejection.
 5. **Publish to Facebook** — approved stories post as photo posts (story
@@ -137,11 +137,27 @@ Add these repository secrets under
 
 | Secret | Purpose |
 |---|---|
-| `OPENROUTER_API_KEY` | AI quality gate and caption drafting |
+| `OPENROUTER_API_KEY` | OpenRouter access for the AI gate and caption drafting |
+| `GEMINI_API_KEY` | Optional [Google AI Studio key](https://aistudio.google.com/apikey) for direct Gemini access |
 | `FB_PAGE_ID` | Numeric ID of the Facebook Page |
 | `FB_PAGE_ACCESS_TOKEN` | Page token with `pages_manage_posts`, `pages_read_engagement`, `pages_show_list` |
 
-Optional repository variables (`AUTO_POST`, `OPENROUTER_MODEL`,
+To enable direct Gemini calls, add `GEMINI_API_KEY` under **Secrets** and
+create `GEMINI_MODEL` under **Variables**, for example `gemini-3.1-flash-lite`.
+With both settings, the editorial gate tries Gemini first and falls back to
+OpenRouter if Gemini cannot return a usable decision. An editorial rejection
+is final. Without both settings, the existing OpenRouter path is used.
+To test from GitHub without posting, run **Collect & Auto-Publish** with
+`auto_post=false`. Locally, configure the same settings in `.env`.
+
+For photo posts, set `GEMINI_PICK_IMAGE=true` under **Variables** to let
+Gemini compare the first five eligible article photos and pick the lead image.
+It sees resized previews; Facebook gets the original files. If Gemini
+cannot pick, the usual image order is used. Set `FB_MAX_POST_IMAGES=1` to
+publish only the selected image instead of a gallery. Image selection only
+runs on the publishing path, after the story is approved.
+
+Other optional repository variables (`AUTO_POST`, `OPENROUTER_MODEL`,
 `FB_POST_MODE`, `FB_STORY_MODE`, score/cooldown thresholds,
 breaking-lane bars) are
 documented with defaults in [`.env.example`](.env.example). Never commit
@@ -185,7 +201,7 @@ src/techbrief.py            Entrypoint (`python -m src.techbrief`) + re-exports
 src/config.py               Paths, constants, keyword/breaking configuration, env helpers
 src/feeds.py                RSS collection (parallel fetch), scoring, sorting
 src/history.py              Posted-history store, indexed dedup, cooldown/breaking policy
-src/ai.py                   OpenRouter AI gate + caption drafting
+src/ai.py                   AI editorial gate + caption drafting
 src/publisher.py            Story-image download + Facebook Graph API publishing
 src/pipeline.py             Candidate selection + publishing orchestration
 src/reports.py              Run-report (md/json) generation
