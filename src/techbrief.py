@@ -6,7 +6,7 @@ Implementation lives in focused submodules:
   utils     text/URL normalization and title similarity
   feeds     RSS collection (parallel), scoring, sorting
   history   posted-history store, indexed dedup, cooldown/breaking policy
-  ai        OpenRouter editorial gate + captions
+  ai        Editorial gate + caption drafting
   publisher story-image download + Facebook Graph API publishing
   pipeline  candidate selection + publishing orchestration
   reports   run-report (md/json) generation

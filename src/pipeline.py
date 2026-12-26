@@ -256,6 +256,7 @@ def select_and_publish(
                 recorded_image_url = (
                     story.image_url
                     if fb_status == "published_photo"
+                    or fb_status.startswith("published_multi_photo_")
                     or story.story_status == "published_story"
                     else None
                 )
