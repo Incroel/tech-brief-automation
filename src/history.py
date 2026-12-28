@@ -17,6 +17,7 @@ from .config import (
     MODERATE_BREAKING_PATTERN,
     NON_RELEASE_PATTERN,
     RELEASE_VERB_PATTERN,
+    RETROSPECTIVE_PATTERN,
     STRONG_BREAKING_PATTERN,
 )
 from .models import Story
@@ -116,10 +117,11 @@ def is_duplicate_story(story: Story, history: dict[str, Any]) -> bool:
     return HistoryIndex(history).is_duplicate(story)
 
 
-def recent_image_keys(history: dict[str, Any]) -> tuple[set[str], set[str]]:
-    """Normalized image URLs and SHA-256 hashes from recent posted history."""
+def recent_image_keys(history: dict[str, Any]) -> tuple[set[str], set[str], set[int]]:
+    """URLs, exact digests and optional visual fingerprints from posted history."""
     used_urls: set[str] = set()
     used_hashes: set[str] = set()
+    used_dhashes: set[int] = set()
     for past in history.get("posts", []):
         if not isinstance(past, dict):
             continue
@@ -131,7 +133,10 @@ def recent_image_keys(history: dict[str, Any]) -> tuple[set[str], set[str]]:
         image_hash = str(past.get("image_hash") or "").strip()
         if image_hash:
             used_hashes.add(image_hash)
-    return used_urls, used_hashes
+        dhash = past.get("image_dhash")
+        if isinstance(dhash, int):
+            used_dhashes.add(dhash)
+    return used_urls, used_hashes, used_dhashes
 
 
 def can_post_now(
@@ -167,7 +172,17 @@ def story_age_hours(story: Story, now: datetime) -> float | None:
         return None
     if published.tzinfo is None:
         published = published.replace(tzinfo=UTC)
-    return max(0.0, (now - published).total_seconds() / 3600)
+    return (now - published).total_seconds() / 3600
+
+
+def is_current_news(story: Story, now: datetime, max_age_hours: float) -> bool:
+    """Recheck queued leads too: first-seen time may be much newer than the event."""
+    age = story_age_hours(story, now)
+    return (
+        age is not None
+        and 0 <= age <= max_age_hours
+        and not RETROSPECTIVE_PATTERN.search(story.title)
+    )
 
 
 def count_independent_sources(story: Story, candidates: list[Story]) -> int:
@@ -221,8 +236,7 @@ def is_breaking_story(
     source true release verbs with no rumor/preview/leak language. Generic
     words like "exploit" alone therefore never trigger the lane.
     """
-    age = story_age_hours(story, now)
-    if age is None or age > max_age_hours:
+    if not is_current_news(story, now, max_age_hours):
         return False, ""
     if story.score < min_score:
         return False, ""

@@ -56,19 +56,28 @@ GitHub Actions: discover.yml (manual / Worker dispatch)
   evaluation, Meta Graph API posting, and report generation.
 - **Meta Graph API:** Uses `Authorization: Bearer` header to resolve the
   Page token (if needed) and publish approved stories as photo posts:
-  download the story image (feed media first, else the article's
-  `og:image`; JPEG/PNG/GIF validated by magic bytes, ≤10 MB) and upload
-  it via multipart to `/{page_id}/photos` with the caption (hashtags
-  ensured, image credit appended) — no outbound link in the post. Any
-  image failure falls back to a link share (`message` + `link`) to
+  `src/publisher.py` allows one RSS or article preview image from exact
+  HTTPS article and asset hosts listed in `FB_PHOTO_DOMAINS` (JPEG/PNG/GIF,
+  ≤10 MB, ≤24 MP, at least 600 px on the long side and 300 px on the short
+  side, aspect ratio within 3:1). Normalized URL, SHA-256 and 64-bit dHash
+  filter repeats. When enabled, Gemini must select a valid photo. The default
+  empty host list uses original artwork. `src/story_card.py` renders 4:5 feed
+  and 9:16 Story JPEGs for security, comparison, number, photo and headline
+  layouts. History retains the published feed layout.
+  A multipart request to `/{page_id}/photos` includes the caption, hashtags
+  and credit for an article photo. Render errors skip publishing; failed uploads fall back
+  to a link share (`message` + `link`) to
   `/{page_id}/feed`. Set `FB_POST_MODE=link` to disable photo posting. Every approved post
   also publishes a photo Story via an unpublished `/photos` upload
   followed by `POST /{page_id}/photo_stories` with the resulting
   `photo_id`, when `FB_STORY_MODE` is `all`
   (default) or `breaking` for breaking-lane posts; story failures never
-  fail the feed post.
+  fail the feed post. A Story accompanying a photo must match the selected
+  file digest or use the branded graphic. No gallery uploads are made.
 - **Artifacts:** `news_candidates.md`, `news_candidates.json`, and
-  `feed_status.json` for full run observability (2-day retention).
+  `feed_status.json` for full run observability (2-day retention). Publishing
+  dry runs also generate a self-contained `preview.html` through the same
+  photo selector and renderers. No live Facebook request is needed.
 
 Code-quality gates for every pull request and push to `main` live in
 `.github/workflows/quality.yml`: Ruff lint/format, mypy, unit tests on
@@ -102,5 +111,8 @@ All jobs run with `contents: read`. No job commits state to git.
   (`Authorization: Bearer`), never in URL query strings or reports.
 - Runtime state lives in the Actions cache (branch-scoped, not publicly
   downloadable); secrets live only in Actions secrets / Worker secrets.
+- Both direct and pending selections recheck publication age and retrospective
+  titles before using cached approvals. The editorial prompt includes up to
+  ten recent headlines. New posts invalidate older cached approvals.
 - Unapproved stories, low-score leads, undated stories, and fallback
-  templates are never auto-published.
+  captions are never auto-published.

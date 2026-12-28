@@ -87,3 +87,23 @@ verification. Runtime state is persisted in the GitHub Actions cache
 - Baseline fixes to pass the gates: Ruff autofixes (py312 target),
   duplicate keyword keys removed, mypy annotations/guards, Bandit
   scheme guards + documented suppressions, one-time format pass.
+
+## 2026-12-28 — Facebook image and editorial quality
+
+- Retired gallery uploads in both workflows. Limit photos to RSS or declared
+  article previews; validate dimensions and recent visual fingerprints.
+  Optional Gemini review can reject all photos.
+- Updated 4:5 feed cards and vertical Stories, shortened publisher credits,
+  and kept queued images with their source. Recheck article age and exclude
+  retrospective headlines before cached approvals. Compare recent coverage
+  in the editorial prompt.
+
+### Editorial layouts and dry-run review
+
+- Bundled three OFL fonts and added balanced wrapping, category illustrations,
+  full-frame photography, security, amount and comparison designs. Feed and
+  Story uploads now use the same renderers as the offline HTML review.
+- Default to original artwork; require exact permitted photo hosts and
+  respect unavailable visual review. Record selection notes and feed layout.
+- Added dry-run previews to reporting, tuned the caption prompt and lowered
+  the regular category diversity threshold to 30%. No live settings changed.

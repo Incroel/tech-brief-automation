@@ -127,7 +127,7 @@ jobs:
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
       FB_POST_MODE: ${{ vars.FB_POST_MODE || 'photo' }}
-      FB_MAX_POST_IMAGES: ${{ vars.FB_MAX_POST_IMAGES || '5' }}
+      FB_PHOTO_DOMAINS: ${{ vars.FB_PHOTO_DOMAINS }}
       FB_STORY_MODE: ${{ vars.FB_STORY_MODE || 'all' }}
       AUTO_POST: ${{ inputs.auto_post == 'false' && 'false' || 'true' }}
       MIN_POST_SCORE: ${{ vars.MIN_POST_SCORE || '22' }}
@@ -139,7 +139,7 @@ jobs:
       BREAKING_COOLDOWN_MINUTES: ${{ vars.BREAKING_COOLDOWN_MINUTES || '30' }}
       BREAKING_MIN_INDEPENDENT_SOURCES: ${{ vars.BREAKING_MIN_INDEPENDENT_SOURCES || '2' }}
       CATEGORY_DIVERSITY_WINDOW_POSTS: ${{ vars.CATEGORY_DIVERSITY_WINDOW_POSTS || '12' }}
-      CATEGORY_DIVERSITY_MAX_SHARE: ${{ vars.CATEGORY_DIVERSITY_MAX_SHARE || '0.5' }}
+      CATEGORY_DIVERSITY_MAX_SHARE: ${{ vars.CATEGORY_DIVERSITY_MAX_SHARE || '0.3' }}
       CATEGORY_DIVERSITY_PENALTY: ${{ vars.CATEGORY_DIVERSITY_PENALTY || '12' }}
       HF_MIN_DOWNLOADS: ${{ vars.HF_MIN_DOWNLOADS || '100' }}
       HF_MIN_LIKES: ${{ vars.HF_MIN_LIKES || '15' }}
@@ -169,6 +169,14 @@ jobs:
 
       - name: "Publish from pending queue (AI gate still applies)"
         run: python -m src.techbrief --publish-pending
+
+      - name: "Review dry-run designs"
+        if: env.AUTO_POST == 'false'
+        uses: actions/upload-artifact@v5
+        with:
+          name: pending-preview
+          path: output/preview.html
+          retention-days: 2
 
       - name: "Save updated state to cache"
         if: always()

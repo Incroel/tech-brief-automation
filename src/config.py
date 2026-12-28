@@ -575,12 +575,18 @@ DEFAULT_BREAKING_MAX_AGE_HOURS = 3.0
 DEFAULT_BREAKING_COOLDOWN_MINUTES = 30.0
 DEFAULT_BREAKING_MIN_INDEPENDENT_SOURCES = 2
 MAX_ARTICLE_AGE_HOURS = 24
+RETROSPECTIVE_PATTERN = re.compile(
+    r"\b(?:best of (?:20\d{2}|the year)|year[- ]in[- ]review|looking back (?:at|on)|"
+    r"(?:daily|weekly|monthly|yearly) round[- ]?up|most popular (?:stories|posts)|"
+    r"in case you missed it|icymi)\b",
+    re.IGNORECASE,
+)
 
 # Soft editorial diversity for the regular lane: if one category dominates the
 # recent publishing window, its candidates take a score penalty in evaluation
 # ORDER (breaking-eligible stories are exempt and never suppressed).
 CATEGORY_DIVERSITY_WINDOW_POSTS = 12
-CATEGORY_DIVERSITY_MAX_SHARE = 0.5
+CATEGORY_DIVERSITY_MAX_SHARE = 0.3
 CATEGORY_DIVERSITY_PENALTY = 12
 
 # First-party confirmation: an official vendor/lab feed announcing an actual

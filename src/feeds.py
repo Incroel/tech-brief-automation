@@ -38,6 +38,7 @@ from .config import (
     MODERATE_BREAKING_PATTERN,
     NEGATIVE_KEYWORD_PATTERNS,
     OPENROUTER_MODELS_API_URL,
+    RETROSPECTIVE_PATTERN,
     STALE_ARTICLE_PENALTY,
     STALE_ARTICLE_PENALTY_HOURS,
     STRONG_BREAKING_BONUS,
@@ -406,10 +407,10 @@ def _collect_one_feed(
         for entry in parsed.entries:
             title = clean_text(entry.get("title", ""))
             link = str(entry.get("link", "")).strip()
-            if not title or not link:
+            if not title or not link or RETROSPECTIVE_PATTERN.search(title):
                 continue
             published_dt = parse_published(entry)
-            if published_dt and published_dt < cutoff:
+            if published_dt and not cutoff <= published_dt <= now:
                 continue
             summary = clean_text(
                 entry.get("summary", "") or entry.get("description", "")

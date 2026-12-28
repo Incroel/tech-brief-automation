@@ -68,6 +68,7 @@ from .history import (
     count_independent_sources,
     has_corroboration,
     is_breaking_story,
+    is_current_news,
     is_duplicate_story,
     load_history,
     save_history,
@@ -221,6 +222,7 @@ def main() -> int:
                 pending_store.save()
 
     select_kwargs: dict[str, Any] = dict(
+        lookback_hours=lookback,
         min_post_score=min_post_score,
         min_hours_between_posts=min_hours_between_posts,
         max_posts_per_run=max_posts_per_run,
@@ -255,7 +257,9 @@ def main() -> int:
         if run_summary["posts_published"] > 0:
             save_history(history)
         _save_pending()
-        write_outputs(evaluated, feed_status, maximum, run_summary=run_summary)
+        write_outputs(
+            evaluated, feed_status, maximum, run_summary=run_summary, history=history
+        )
         _write_metrics()
         print(
             f"Publish-pending: pool={len(pool)} published={run_summary['posts_published']} pending={run_summary.get('pending_candidates')} ai_cache_hits={run_summary.get('ai_cache_hits')}"
@@ -275,12 +279,20 @@ def main() -> int:
 
     if discovery_only:
         seen = HistoryIndex(history)
-        fresh = [s for s in stories if not seen.is_duplicate(s)]
+        fresh = [
+            s
+            for s in stories
+            if is_current_news(s, now, lookback) and not seen.is_duplicate(s)
+        ]
         pool = []
         breaking_count = 0
         if pending_store is not None:
             pool = pending_store.upsert_stories(fresh, now, pending_min_score)
-            pool = [s for s in pool if not seen.is_duplicate(s)]
+            pool = [
+                s
+                for s in pool
+                if is_current_news(s, now, lookback) and not seen.is_duplicate(s)
+            ]
             pool.sort(key=lambda s: -s.score)
             for story in pool:
                 breaking, reason = is_breaking_story(
@@ -346,7 +358,9 @@ def main() -> int:
         save_history(history)
     _save_pending()
 
-    write_outputs(evaluated, feed_status, maximum, run_summary=run_summary)
+    write_outputs(
+        evaluated, feed_status, maximum, run_summary=run_summary, history=history
+    )
     _write_metrics()
 
     successful = sum(1 for item in feed_status if item["status"] == "ok")

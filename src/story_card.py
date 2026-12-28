@@ -1,76 +1,71 @@
-"""Branded Facebook Story (1080x1920) and Feed (1080x1080) card renderer."""
+"""Branded Facebook Story (1080x1920) and Feed (1080x1350) card renderer."""
 
 from __future__ import annotations
 
 import io
+import math
+import re
+from functools import lru_cache
 from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .models import Story
 
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1920
 FEED_WIDTH = 1080
-FEED_HEIGHT = 1080
+FEED_HEIGHT = 1350
 
-_BG_COLOR = (11, 18, 32)  # #0B1220 deep slate navy
-_GLOW_COLOR = (22, 42, 74)  # subtle top accent panel
-_CARD_BG = (17, 27, 46)  # #111B2E
-_CARD_BORDER = (46, 65, 98)  # #2E4162
-_ACCENT = (56, 189, 248)  # #38BDF8 cyan
-_TEXT_PRIMARY = (248, 250, 252)  # #F8FAFC
-_TEXT_MUTED = (148, 163, 184)  # #94A3B8
-_DIVIDER = (38, 52, 77)  # #26344D
+_INK = "#080F1C"
+_CYAN = "#22D3EE"
+_PAPER = "#F5F7FA"
+_MINT = "#49E2AD"
+_CORAL = "#FF7969"
+_AMBER = "#F5AD42"
 
-_BOLD_FONT_CANDIDATES = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "C:/Windows/Fonts/segoeuib.ttf",
-    "C:/Windows/Fonts/arialbd.ttf",
-    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-)
-_REGULAR_FONT_CANDIDATES = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "C:/Windows/Fonts/segoeui.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-)
+_FONTS = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 
 
-def _load_font(size: int, *, bold: bool = False):
-    from PIL import ImageFont
+@lru_cache(maxsize=64)
+def _load_font(
+    size: int, *, bold: bool = False, mono: bool = False
+) -> ImageFont.FreeTypeFont:
+    path = "inter/Inter[opsz,wght].ttf"
+    if mono:
+        path = "ibmplexmono/IBMPlexMono-Medium.ttf"
+    elif bold:
+        path = "spacegrotesk/SpaceGrotesk[wght].ttf"
+    # Pillow's default shaping engine differs between Windows and Linux.
+    font = ImageFont.truetype(_FONTS / path, size, layout_engine=ImageFont.Layout.BASIC)
+    if bold and not mono:
+        font.set_variation_by_axes([700])
+    return font
 
-    candidates = _BOLD_FONT_CANDIDATES if bold else _REGULAR_FONT_CANDIDATES
-    for candidate in candidates:
-        if Path(candidate).is_file():
-            try:
-                return ImageFont.truetype(candidate, size=size)
-            except OSError:
-                continue
-    return ImageFont.load_default()
+
+def _load_photo(data: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "GIF")) as img:
+        if img.width * img.height > 24_000_000:
+            raise ValueError("Oversized image")
+        return ImageOps.exif_transpose(img).convert("RGB")
 
 
-def _fit_cover_image(image_bytes: bytes, target_w: int, target_h: int):
-    """Resize and center-crop source image to exact (target_w, target_h)."""
-    from PIL import Image, ImageOps
-
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        rgb = img.convert("RGB")
-        return ImageOps.fit(
-            rgb,
-            (target_w, target_h),
-            method=Image.Resampling.LANCZOS,
-            centering=(0.5, 0.5),
+def _place_photo(
+    canvas: Image.Image, photo: Image.Image, top: int, height: int
+) -> None:
+    """Keep the complete subject, including text at the edges of screenshots."""
+    photo = ImageOps.contain(
+        photo, (canvas.width, height), method=Image.Resampling.LANCZOS
+    )
+    if photo.size != (canvas.width, height):
+        backdrop = ImageOps.fit(photo, (108, height // 10)).filter(
+            ImageFilter.GaussianBlur(6)
         )
-
-
-def _round_mask(size: tuple[int, int], radius: int):
-    from PIL import Image, ImageDraw
-
-    mask = Image.new("L", size, 0)
-    draw = ImageDraw.Draw(mask)
-    draw.rounded_rectangle((0, 0, size[0], size[1]), radius=radius, fill=255)
-    return mask
+        backdrop = Image.blend(Image.new("RGB", backdrop.size, _INK), backdrop, 0.48)
+        canvas.paste(backdrop.resize((canvas.width, height)), (0, top))
+    canvas.paste(
+        photo, ((canvas.width - photo.width) // 2, top + (height - photo.height) // 2)
+    )
 
 
 def _wrap_text(
@@ -80,31 +75,100 @@ def _wrap_text(
     max_width: int,
     max_lines: int,
 ) -> list[str]:
-    """Wrap text by measured pixel width using draw.textlength()."""
-    words = (text or "").split()
-    if not words:
+    """Minimize raggedness; return no lines if the complete text won't fit."""
+    words = re.findall(
+        r"(?:Grok|GPT|Gemini|Claude|Sonnet|Opus|iPhone|Pixel|Android|Windows|iOS) \d\S*"
+        r"|[$€£]?\d[\d,.]* (?:thousand|million|billion|trillion|percent|GB|TB|GHz|hours?)\b\S*"
+        r"|\S+",
+        " ".join(text.split()),
+        re.I,
+    )
+    if not words or len(words) > 60 or max_lines < 1:
         return []
-    lines: list[str] = []
-    current = words[0]
-    for word in words[1:]:
-        candidate = f"{current} {word}"
-        if draw.textlength(candidate, font=font) <= max_width:
-            current = candidate
-        else:
-            lines.append(current)
-            current = word
-            if len(lines) == max_lines:
+    widths = [draw.textlength(word, font=font) for word in words]
+    space = draw.textlength(" ", font=font)
+    if max(widths) > max_width or sum(widths) > max_width * max_lines:
+        return []
+    best: dict[int, tuple[float, list[str]]] = {0: (0, [])}
+    for start in range(len(words)):
+        if start not in best:
+            continue
+        score, lines = best[start]
+        if len(lines) >= max_lines:
+            continue
+        width = -space
+        for end in range(start + 1, len(words) + 1):
+            width += widths[end - 1] + space
+            if width > max_width:
                 break
-    else:
-        lines.append(current)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-    if len(lines) == max_lines and len(" ".join(words)) > len(" ".join(lines)):
-        last = lines[-1]
-        while last and draw.textlength(f"{last}...", font=font) > max_width:
-            last = last[:-1].rstrip()
-        lines[-1] = f"{last}..." if last else "..."
-    return lines
+            cost = score + (1 - width / max_width) ** 2
+            if words[end - 1].lower() in {
+                "a",
+                "an",
+                "the",
+                "of",
+                "to",
+                "for",
+                "in",
+                "on",
+                "and",
+                "with",
+            }:
+                cost += 0.18
+            if (
+                start
+                and end == len(words)
+                and end == start + 1
+                and " " not in words[start]
+            ):
+                cost += 0.4
+            if end not in best or cost < best[end][0]:
+                best[end] = (cost, [*lines, " ".join(words[start:end])])
+    return best.get(len(words), (0, []))[1]
+
+
+def _block(
+    draw,
+    text: str,
+    top: int,
+    bottom: int,
+    size: int,
+    color: str,
+    *,
+    bold: bool = True,
+    max_lines: int = 5,
+    minimum: int = 58,
+) -> bool:
+    """Fit whole lines in a bounded area, allowing a smaller, better break."""
+    best = None
+    for px in range(size, minimum - 1, -2):
+        if best and px < best[1].size * 0.82:
+            break
+        font = _load_font(px, bold=bold)
+        step = round(px * (1.05 if bold else 1.2))
+        lines = _wrap_text(
+            draw, text, font, 948, min(max_lines, (bottom - top) // step)
+        )
+        if not lines or " ".join(lines) != " ".join(text.split()):
+            continue
+        widths = [font.getlength(line) for line in lines]
+        if max(widths) > 948:
+            continue
+        score = px - 14 * len(lines) - 24 * (1 - min(widths) / max(1, max(widths)))
+        if len(lines) > 1 and " " not in lines[-1]:
+            score -= 14
+        if any(" " not in line for line in lines[1:-1]):
+            score -= 12
+        if best is None or score > best[0]:
+            best = (score, font, step, lines)
+    if not best:
+        return False
+    _, font, step, lines = best
+    y = (top + bottom - (len(lines) - 1) * step) // 2
+    for line in lines:
+        draw.text((66, y), line, font=font, fill=color, anchor="lm")
+        y += step
+    return True
 
 
 def _format_category_label(category: str) -> str:
@@ -138,173 +202,274 @@ def _format_category_label(category: str) -> str:
     return "TECH"
 
 
-def _render_card(
-    story: Story,
-    width: int,
-    height: int,
-    image_bytes: bytes | None = None,
-) -> tuple[bytes, str]:
-    """Render a branded The Tech Brief card as JPEG bytes."""
-    from PIL import Image, ImageDraw
+def _headline(story: Story) -> str:
+    if story.ai_status == "approved" and story.ai_caption:
+        first, sep, _ = story.ai_caption.strip().partition("\n")
+        if sep and 4 <= len(first.split()) <= 15 and not first.startswith("#"):
+            return first.strip()
+    return story.title.strip()
 
-    canvas = Image.new("RGB", (width, height), _BG_COLOR)
-    draw = ImageDraw.Draw(canvas)
 
-    # Subtle top accent band for visual depth.
-    draw.ellipse((-220, -320, width + 220, int(height * 0.24)), fill=_GLOW_COLOR)
+def _figures(story: Story) -> list[tuple[str, str]]:
+    """Use only complete amounts or labelled pairs actually present in the lead."""
+    if story.ai_status != "approved" or not story.ai_caption:
+        return []
+    source = f"{story.title} {story.summary}"
+    pairs = re.findall(
+        r"^([^:\n#]{1,28}): ([$€£]\d{1,5}(?:\.\d\d)?|\d{1,3}(?:\.\d)?%)$",
+        story.ai_caption,
+        re.M,
+    )
+    if len(pairs) == 2 and pairs[0][0].casefold() != pairs[1][0].casefold():
+        units = {value[0] if value[0] in "$€£" else "%" for _, value in pairs}
+        pair_pattern = r"\s*(?:[;,]|\n)\s*".join(
+            re.escape(f"{label}: {value}") for label, value in pairs
+        )
+        if (
+            len(units) == 1
+            and all(_load_font(45).getlength(label) <= 948 for label, _ in pairs)
+            and re.search(r"(?<!\w)" + pair_pattern + r"(?=$|[;,]|\.(?:\s|$))", source)
+        ):
+            return pairs
+    headline = _headline(story)
+    amount = r"(?<![\w~+\-])[$€£]\d{1,3}(?:\.\d{1,2})? (?:million|billion|trillion)\b"
+    amounts = re.findall(amount, headline, re.I)
+    if (
+        len(amounts) == 1
+        and set(re.findall(amount, source, re.I)) == set(amounts)
+        and not re.search(
+            r"\b(?:up to|about|around|could|at least|nearly|over|more than|less than|estimated|may|reportedly|roughly|approximately|as much as|projected|potential|expects?|plans? to|seeks?|under)\b",
+            headline + " " + source,
+            re.I,
+        )
+    ):
+        number, scale = amounts[0].split()
+        return [(scale, number)]
+    return []
 
-    is_story = height > width
-    card_x = 72 if is_story else 56
-    card_w = width - card_x * 2
-    pad_x = 48
-    inner_w = card_w - pad_x * 2
 
-    # Prepare photo (16:9) if provided and decodable.
-    photo = None
-    photo_h = 472 if is_story else 360
-    if image_bytes:
-        try:
-            photo = _fit_cover_image(image_bytes, inner_w, photo_h)
-        except Exception:
-            photo = None
+def editorial_layout(story: Story, has_photo: bool = False) -> str:
+    if story.category == "cybersecurity-privacy":
+        return "security"
+    figures = _figures(story)
+    if figures:
+        return "comparison" if len(figures) == 2 else "number"
+    return "photo" if has_photo else "headline"
 
-    # Fonts & pixel-measured wrapped copy.
-    brand_font = _load_font(30, bold=True)
-    meta_font = _load_font(24, bold=False)
-    pill_font = _load_font(22, bold=True)
-    title_text = story.title.strip()
-    if len(title_text) > 95:
-        title_font = _load_font(44, bold=True)
-        title_line_h = 58
-        title_max_lines = 5
-    elif photo is None:
-        title_font = _load_font(56 if is_story else 52, bold=True)
-        title_line_h = 72 if is_story else 68
-        title_max_lines = 5
+
+def _illustration(draw, y: int, accent: str, category: str) -> None:
+    """Original editorial artwork, with no external assets or factual labels."""
+    for x in range(0, 1080, 36):
+        for row in range(-6, 7):
+            draw.ellipse(
+                (x - 2, y + row * 36 - 2, x + 2, y + row * 36 + 2), fill="#31435A"
+            )
+    if category == "cybersecurity-privacy":
+        for r in range(202, 470, 38):
+            draw.arc(
+                (540 - r, y - r // 2, 540 + r, y + r // 2),
+                0,
+                360,
+                fill="#633846",
+                width=3,
+            )
+        draw.arc((424, y - 197, 656, y + 35), 180, 360, fill=accent, width=38)
+        draw.rectangle((424, y - 82, 460, y + 10), fill=accent)
+        draw.rectangle((619, y - 82, 656, y + 10), fill=accent)
+        draw.rounded_rectangle((369, y - 45, 711, y + 182), 34, fill=accent)
+        draw.ellipse((500, y + 2, 580, y + 82), fill=_INK)
+        draw.polygon(
+            [(528, y + 46), (552, y + 46), (568, y + 134), (512, y + 134)], fill=_INK
+        )
+    elif category in {
+        "artificial-intelligence",
+        "quantum-computing",
+        "scientific-research",
+        "space-aerospace",
+    }:
+        for i in range(27):
+            angle = i * math.pi / 26
+            radius = 180 + 226 * math.cos(angle) ** 2
+            x = round(540 + 72 * math.cos(angle))
+            draw.ellipse(
+                (x - radius, y - 194, x + radius, y + 194), outline=accent, width=3
+            )
+        draw.ellipse((490, y - 50, 590, y + 50), fill=accent)
+    elif category == "software-developer-tools":
+        for x, direction in ((200, 1), (880, -1)):
+            draw.line(
+                [
+                    (x + direction * 168, y - 154),
+                    (x, y),
+                    (x + direction * 168, y + 154),
+                ],
+                fill=accent,
+                width=50,
+                joint="curve",
+            )
+        draw.polygon(
+            [(432, y + 180), (590, y - 180), (648, y - 180), (490, y + 180)],
+            fill=_PAPER,
+        )
     else:
-        title_font = _load_font(50, bold=True)
-        title_line_h = 64
-        title_max_lines = 4
-    title_lines = _wrap_text(draw, title_text, title_font, inner_w, title_max_lines)
+        for i in range(4):
+            baseline = y + 105 - i * 70
+            points = [
+                (540, baseline - 133),
+                (930, baseline),
+                (540, baseline + 133),
+                (150, baseline),
+            ]
+            draw.polygon(
+                points, fill=accent if i == 3 else "#10263D", outline=accent, width=5
+            )
+        for i in range(1, 10):
+            for side in (-1, 1):
+                x = 540 + side * i * 39
+                draw.line(
+                    (x, baseline - 133 + i * 13.3, x - side * 390, baseline + i * 13.3),
+                    fill=_INK,
+                    width=3,
+                )
 
-    summary_font = _load_font(30, bold=False)
-    summary_lines = _wrap_text(
+
+def _render_card(
+    story: Story, width: int, height: int, image_bytes: bytes | None = None
+) -> tuple[bytes, str]:
+    layout = editorial_layout(story, bool(image_bytes))
+    vertical = height == CARD_HEIGHT
+    light = layout == "comparison"
+    ink, background = (_INK, _PAPER) if light else (_PAPER, _INK)
+    muted = "#485870" if light else "#B9C9DE"
+    accent = {"security": _CORAL, "number": _MINT, "comparison": "#0751CD"}.get(
+        layout, _AMBER if story.category == "semiconductors-hardware" else _CYAN
+    )
+    canvas = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(canvas)
+    # Reserve controls at both ends of a Story; use the remaining space for
+    # a complete supporting sentence from the approved caption when available.
+    header, footer = (260, 1630) if vertical else (88, 1265)
+    for x in (66, 92, 118):
+        draw.polygon(
+            [
+                (x, header + 25),
+                (x + 18, header - 25),
+                (x + 36, header - 25),
+                (x + 18, header + 25),
+            ],
+            fill=accent,
+        )
+    draw.text(
+        (174, header),
+        "The Tech Brief",
+        font=_load_font(56, bold=True),
+        fill=ink,
+        anchor="lm",
+    )
+    draw.text(
+        (1014, header),
+        _format_category_label(story.category),
+        font=_load_font(38, mono=True),
+        fill=accent,
+        anchor="rm",
+    )
+    top, bottom = header + 82, footer - 78
+    headline = _headline(story)
+    photo = _load_photo(image_bytes) if layout == "photo" and image_bytes else None
+    portrait = photo is not None and photo.height >= photo.width
+    if (
+        (vertical or layout == "security")
+        and not portrait
+        and story.ai_status == "approved"
+        and story.ai_caption
+    ):
+        for line in story.ai_caption.splitlines()[1:]:
+            line = line.strip()
+            if (
+                line
+                and not line.startswith("#")
+                and line.endswith((".", "!", "?"))
+                and len(line) <= 118
+                and line != headline
+            ):
+                if _block(
+                    draw,
+                    line,
+                    bottom - 215,
+                    bottom,
+                    48,
+                    muted,
+                    bold=False,
+                    minimum=42,
+                    max_lines=4,
+                ):
+                    bottom -= 223
+                break
+    title_top, title_bottom = top, bottom
+    if photo is not None:
+        title_top = bottom - (380 if portrait and len(headline) <= 60 else 456)
+        _place_photo(canvas, photo, top, title_top - top - 26)
+    elif layout == "number":
+        scale, number = _figures(story)[0]
+        title_top = top + 565
+        draw.rectangle((0, top, width, title_top - 30), fill=accent)
+        for x in range(66, 1015, 24):
+            draw.line(
+                (x, top, x, top + (53 if (x - 66) % 120 == 0 else 25)),
+                fill=_INK,
+                width=4,
+            )
+        size = min(300, int(935 / _load_font(100, bold=True).getlength(number) * 100))
+        draw.text(
+            (60, top + 214),
+            number,
+            font=_load_font(size, bold=True),
+            fill=_INK,
+            anchor="lm",
+        )
+        draw.text(
+            (70, top + 435),
+            scale.lower(),
+            font=_load_font(96, bold=True),
+            fill=_INK,
+            anchor="lm",
+        )
+    elif light:
+        title_bottom = bottom - 540
+        for i, (label, value) in enumerate(_figures(story)):
+            y = title_bottom + 22 + i * 258
+            draw.line((66, y, 1014, y), fill=ink, width=3)
+            draw.text((66, y + 56), label, font=_load_font(45), fill=ink, anchor="lm")
+            draw.text(
+                (60, y + 167),
+                value,
+                font=_load_font(146, mono=True),
+                fill=accent if i else ink,
+                anchor="lm",
+            )
+    elif layout == "security":
+        _illustration(draw, top + 230, accent, story.category)
+        title_top = top + 488
+    else:
+        title_bottom = bottom - 483
+        _illustration(draw, bottom - 230, accent, story.category)
+    if len(headline) > 300 or not _block(
+        draw, headline, title_top, title_bottom, 112, ink
+    ):
+        raise ValueError("Headline requires a shorter editorial rewrite")
+    draw.line((66, footer - 62, 1014, footer - 62), fill=muted, width=2)
+    if story.publisher_label and not _block(
         draw,
-        story.summary,
-        summary_font,
-        inner_w,
-        max_lines=3 if photo is None else 2,
-    )
-    summary_line_h = 42
-    footer_font = _load_font(26, bold=True)
-    footer_sub_font = _load_font(22, bold=False)
-
-    # Measure dynamic card height so content stays tightly centered.
-    header_h = 64
-    gap = 32
-    content_h = 44 + header_h + gap
-    if photo is not None:
-        content_h += photo_h + gap
-    content_h += len(title_lines) * title_line_h
-    if summary_lines:
-        content_h += 22 + len(summary_lines) * summary_line_h
-    content_h += 40 + 1 + 28 + 64 + 44  # divider + footer + bottom padding
-
-    min_margin = 210 if is_story else 64
-    card_top = max(min_margin, (height - content_h) // 2)
-    card_bottom = min(height - min_margin, card_top + content_h)
-
-    # Card container with crisp border.
-    draw.rounded_rectangle(
-        (card_x, card_top, card_x + card_w, card_bottom),
-        radius=36,
-        fill=_CARD_BG,
-        outline=_CARD_BORDER,
-        width=3,
-    )
-
-    y = card_top + 44
-
-    # Header: cyan badge + brand title + source label.
-    badge_size = 52
-    draw.rounded_rectangle(
-        (card_x + pad_x, y, card_x + pad_x + badge_size, y + badge_size),
-        radius=14,
-        fill=_ACCENT,
-    )
-    draw.text(
-        (card_x + pad_x + 12, y + 10),
-        "TB",
-        font=_load_font(24, bold=True),
-        fill=_BG_COLOR,
-    )
-    draw.text(
-        (card_x + pad_x + badge_size + 18, y + 2),
-        "THE TECH BRIEF",
-        font=brand_font,
-        fill=_TEXT_PRIMARY,
-    )
-    source_label = f"Source: {(story.source or 'Tech News').strip()}"[:36]
-    draw.text(
-        (card_x + pad_x + badge_size + 18, y + 36),
-        source_label,
-        font=meta_font,
-        fill=_TEXT_MUTED,
-    )
-    # Category pill on the top-right of the card header.
-    pill_text = _format_category_label(story.category)
-    pill_w = int(draw.textlength(pill_text, font=pill_font)) + 34
-    pill_h = 40
-    pill_x = card_x + card_w - pad_x - pill_w
-    pill_y = y + 8
-    draw.rounded_rectangle(
-        (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
-        radius=20,
-        fill=_GLOW_COLOR,
-        outline=_ACCENT,
-        width=2,
-    )
-    draw.text((pill_x + 17, pill_y + 7), pill_text, font=pill_font, fill=_ACCENT)
-    y += header_h + gap
-
-    # Optional article image with rounded corners.
-    if photo is not None:
-        mask = _round_mask((inner_w, photo_h), radius=24)
-        canvas.paste(photo, (card_x + pad_x, y), mask)
-        y += photo_h + gap
-
-    # Headline.
-    for line in title_lines:
-        draw.text((card_x + pad_x, y), line, font=title_font, fill=_TEXT_PRIMARY)
-        y += title_line_h
-
-    # Short summary excerpt.
-    if summary_lines:
-        y += 22
-        for line in summary_lines:
-            draw.text((card_x + pad_x, y), line, font=summary_font, fill=_TEXT_MUTED)
-            y += summary_line_h
-
-    # Footer divider + CTA.
-    footer_y = card_bottom - 44 - 64
-    draw.line(
-        (card_x + pad_x, footer_y - 24, card_x + card_w - pad_x, footer_y - 24),
-        fill=_DIVIDER,
-        width=2,
-    )
-    cta = "Read the full post on our page" if is_story else "Follow The Tech Brief"
-    draw.text(
-        (card_x + pad_x, footer_y),
-        cta,
-        font=footer_font,
-        fill=_ACCENT,
-    )
-    draw.text(
-        (card_x + pad_x, footer_y + 34),
-        "Daily AI, chip & tech updates",
-        font=footer_sub_font,
-        fill=_TEXT_MUTED,
-    )
+        f"Source: {story.publisher_label}",
+        footer - 54,
+        footer + 54,
+        42,
+        muted,
+        bold=False,
+        max_lines=2,
+        minimum=36,
+    ):
+        raise ValueError("Publisher credit is too long")
 
     out = io.BytesIO()
     canvas.save(out, format="JPEG", quality=90, optimize=True)
@@ -319,6 +484,8 @@ def render_story_card(
     return _render_card(story, CARD_WIDTH, CARD_HEIGHT, image_bytes=image_bytes)
 
 
-def render_feed_card(story: Story) -> tuple[bytes, str]:
-    """Render a square 1080x1080 branded Feed card (no third-party images)."""
-    return _render_card(story, FEED_WIDTH, FEED_HEIGHT, image_bytes=None)
+def render_feed_card(
+    story: Story, image_bytes: bytes | None = None
+) -> tuple[bytes, str]:
+    """Render a 4:5 branded feed card."""
+    return _render_card(story, FEED_WIDTH, FEED_HEIGHT, image_bytes)

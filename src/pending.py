@@ -200,9 +200,11 @@ class PendingStore:
                     self.dirty = True
                 if story.score > int(record.get("score") or 0):
                     record["score"] = story.score
-                    record["title"] = story.title
-                    record["summary"] = story.summary
-                    if story.image_url:
+                    # Corroboration can raise the score, but the article, copy,
+                    # photo and publisher credit must belong to the same URL.
+                    if normalize_url(story.link) == record["normalized_url"]:
+                        record["title"] = story.title
+                        record["summary"] = story.summary
                         record["image_url"] = story.image_url
                     self.dirty = True
                 # A materially updated rejected story may be reconsidered;
