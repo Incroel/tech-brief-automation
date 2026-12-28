@@ -16,8 +16,15 @@ from .config import (
     DEFAULT_BREAKING_MAX_AGE_HOURS,
     DEFAULT_BREAKING_MIN_INDEPENDENT_SOURCES,
     DEFAULT_BREAKING_MIN_SCORE,
+    MAX_ARTICLE_AGE_HOURS,
 )
-from .history import HistoryIndex, can_post_now, is_breaking_story, recent_image_keys
+from .history import (
+    HistoryIndex,
+    can_post_now,
+    is_breaking_story,
+    is_current_news,
+    recent_image_keys,
+)
 from .models import Story
 from .pending import PendingStore
 from .publisher import publish_photo_story, publish_to_facebook, should_publish_story
@@ -112,6 +119,7 @@ def select_and_publish(
     pending_min_score: int = 18,
     story_mode: str = "all",
     run_id: str = "",
+    lookback_hours: float = MAX_ARTICLE_AGE_HOURS,
 ) -> tuple[list[Story], dict[str, Any]]:
     now = datetime.now(UTC)
     cooldown_ok, cooldown_reason = can_post_now(history, now, min_hours_between_posts)
@@ -119,11 +127,17 @@ def select_and_publish(
         history, now, breaking_cooldown_minutes / 60
     )
     seen = HistoryIndex(history)
-    used_image_urls, used_image_hashes = recent_image_keys(history)
-    fresh_candidates = [story for story in stories if not seen.is_duplicate(story)]
+    used_image_urls, used_image_hashes, used_image_dhashes = recent_image_keys(history)
+
+    def eligible(story: Story) -> bool:
+        return is_current_news(story, now, lookback_hours) and not seen.is_duplicate(
+            story
+        )
+
+    fresh_candidates = [story for story in stories if eligible(story)]
     if pending_store is not None:
         merged = pending_store.upsert_stories(fresh_candidates, now, pending_min_score)
-        fresh_candidates = [story for story in merged if not seen.is_duplicate(story)]
+        fresh_candidates = [story for story in merged if eligible(story)]
     evaluation_order = _diversity_adjusted_order(
         fresh_candidates,
         history,
@@ -147,6 +161,10 @@ def select_and_publish(
         if auto_post:
             if posts_made >= max_posts_per_run:
                 story.post_status = "skipped_run_limit"
+                evaluated.append(story)
+                continue
+            if posts_made and seen.is_duplicate(story):
+                story.post_status = "skipped_duplicate"
                 evaluated.append(story)
                 continue
             breaking, breaking_reason = is_breaking_story(
@@ -173,15 +191,21 @@ def select_and_publish(
                 )
                 evaluated.append(story)
                 continue
-            if story.published == "Unknown":
-                story.post_status = "skipped_unknown_date"
-                evaluated.append(story)
-                continue
 
         caption: str | None = None
+        recent = [
+            post for post in history.get("posts", [])[-10:] if isinstance(post, dict)
+        ]
         cached = (
             pending_store.cached_ai_result(story) if pending_store is not None else None
         )
+        # A dry-run approval may predate new coverage of the same event.
+        if (
+            cached
+            and cached[1] == "approved"
+            and any(str(post.get("posted_at") or "") > cached[3] for post in recent)
+        ):
+            cached = None
         if cached is not None:
             caption, ai_status, ai_reason, _evaluated_at = cached
             if pending_store is not None:
@@ -189,7 +213,10 @@ def select_and_publish(
                     story, ai_status, ai_reason, caption or None, now, was_cached=True
                 )
         else:
-            caption, ai_status, ai_reason = generate_ai_caption(story)
+            headlines = tuple(
+                str(post["title"])[:200] for post in recent if post.get("title")
+            )
+            caption, ai_status, ai_reason = generate_ai_caption(story, headlines)
             if pending_store is not None:
                 pending_store.mark_ai_evaluated(
                     story, ai_status, ai_reason, caption, now
@@ -202,6 +229,18 @@ def select_and_publish(
 
         if not auto_post:
             story.post_status = "dry_run_auto_post_disabled"
+            if ai_status == "approved":
+                if story_mode == "breaking":
+                    breaking, _ = is_breaking_story(
+                        story,
+                        fresh_candidates,
+                        now,
+                        min_score=breaking_min_score,
+                        max_age_hours=breaking_max_age_hours,
+                        min_independent_sources=breaking_min_independent_sources,
+                    )
+                if should_publish_story(story_mode, breaking, "branded_card"):
+                    story.story_status = "dry_run_preview"
         elif ai_status != "approved":
             story.post_status = f"skipped_{ai_status}"
         elif not page_id or not fb_token:
@@ -218,6 +257,7 @@ def select_and_publish(
                 graph_version,
                 used_image_urls=used_image_urls,
                 used_image_hashes=used_image_hashes,
+                used_image_dhashes=used_image_dhashes,
             )
             story.post_status = fb_status
             story.post_id = post_id
@@ -234,6 +274,7 @@ def select_and_publish(
                             graph_version,
                             used_image_urls=used_image_urls,
                             used_image_hashes=used_image_hashes,
+                            used_image_dhashes=used_image_dhashes,
                         )
                     except (
                         Exception
@@ -255,15 +296,18 @@ def select_and_publish(
                 history["last_posted_at"] = posted_at
                 recorded_image_url = (
                     story.image_url
-                    if fb_status == "published_photo"
-                    or fb_status.startswith("published_multi_photo_")
-                    or story.story_status == "published_story"
+                    if story.image_hash
+                    and (
+                        fb_status == "published_photo"
+                        or story.story_status == "published_story"
+                    )
                     else None
                 )
                 if recorded_image_url:
                     used_image_urls.add(normalize_url(recorded_image_url))
-                if story.image_hash:
                     used_image_hashes.add(story.image_hash)
+                    if story.image_dhash is not None:
+                        used_image_dhashes.add(story.image_dhash)
                 history.setdefault("posts", []).append(
                     {
                         "url": story.link,
@@ -272,10 +316,16 @@ def select_and_publish(
                         "source": story.source,
                         "posted_at": posted_at,
                         "post_id": post_id,
+                        "layout": story.layout
+                        if fb_status == "published_photo"
+                        else "link",
                         "story_post_id": story.story_post_id,
                         "story_status": story.story_status,
                         "image_url": recorded_image_url,
-                        "image_hash": story.image_hash,
+                        "image_hash": story.image_hash if recorded_image_url else "",
+                        "image_dhash": story.image_dhash
+                        if recorded_image_url
+                        else None,
                         "category": _ensure_category(story),
                         "categories": story.categories,
                         "region": story.region,
@@ -285,6 +335,8 @@ def select_and_publish(
                         "ai_evaluated_at": story.ai_evaluated_at,
                     }
                 )
+                if posts_made < max_posts_per_run:
+                    seen = HistoryIndex(history)
                 if pending_store is not None:
                     pending_store.mark_published(
                         story.link,

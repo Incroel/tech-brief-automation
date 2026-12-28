@@ -28,3 +28,17 @@ class Story:
     first_seen_at: str = ""
     corroborated_at: str = ""
     ai_evaluated_at: str = ""
+    image_dhash: int | None = None
+    image_notes: list[str] = field(default_factory=list)
+    layout: str = ""
+
+    @property
+    def publisher_label(self) -> str:
+        """Short public credit; retain the feed identity for ranking and history."""
+        name = self.source.strip()
+        return {
+            "latest news from euronews | euronews rss": "Euronews",
+            "pandaily - china tech news, ai & electric vehicle insights": "Pandaily",
+            "news - south china morning post": "South China Morning Post",
+            "devops.com": "DevOps.com",
+        }.get(name.lower(), name)

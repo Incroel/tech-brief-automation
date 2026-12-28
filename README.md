@@ -64,17 +64,23 @@ flowchart LR
    pending queue with corroboration tracking. No AI calls.
 2. **Rank and filter** — keyword significance scoring, freshness bonuses,
    URL + fuzzy-title deduplication against 14 days of posted history, and
-   20-category classification with soft diversity targets.
+   20-category classification with soft diversity targets. Discovery and
+   publishing both enforce `LOOKBACK_HOURS` (24 by default), including for
+   queued stories. Undated, future-dated and obvious retrospective stories
+   are excluded.
 3. **Publish** — breaking candidates (strong headline signals, or
    moderate signals corroborated by at least two independent sources)
    publish immediately subject to cooldown; regular candidates publish
    from the pending queue on the normal cooldown.
 4. **AI gate** — OpenRouter or Google Gemini evaluates shortlisted candidates for
    verification and rumor/deal/stub rejection, and drafts a neutral
-   40–60 word caption. Nothing auto-posts on AI failure or rejection.
-5. **Publish to Facebook** — approved stories post as photo posts (story
-   image + caption + hashtags + image credit, no outbound link), falling
-   back to a link-share post when no usable image exists. Every approved
+   40–60 word caption. The editor sees up to ten recent headlines to
+   distinguish repeat coverage from updates. Nothing auto-posts on
+   editorial AI failure or rejection.
+5. **Publish to Facebook** — photo mode uploads one branded 1080×1350
+   JPEG with caption, hashtags and a credit for any article photo. Photo
+   posts omit outbound links. Rendering errors stop the upload. If Meta
+   rejects the upload, the existing link-share fallback applies. Every approved
    post also publishes a photo Story (`FB_STORY_MODE`: `all` default,
    `breaking`, or `off`).
 
@@ -89,7 +95,7 @@ in the GitHub Actions cache between runs — never committed to git.
 | Model discovery | Free Hugging Face and OpenRouter catalog signals enter the same pipeline (never auto-verified news) |
 | Breaking lane | Significant headlines with corroboration rules; vendor benchmark claims stay attributed in captions |
 | Classification | 20 categories (AI, defence-tech, semiconductors, security, robotics, quantum, space, energy, EVs, and more) with region attribution |
-| Safety guardrails | `MIN_POST_SCORE`, posting and breaking cooldowns, `MAX_POSTS_PER_RUN` — and no fallback templates are ever auto-posted |
+| Safety guardrails | `MIN_POST_SCORE`, posting and breaking cooldowns, `MAX_POSTS_PER_RUN` — fallback captions are never auto-posted |
 | Audit trail | Per-run candidate reports and feed status as downloadable Actions artifacts (2-day retention) |
 
 ## Quick start
@@ -150,12 +156,52 @@ is final. Without both settings, the existing OpenRouter path is used.
 To test from GitHub without posting, run **Collect & Auto-Publish** with
 `auto_post=false`. Locally, configure the same settings in `.env`.
 
-For photo posts, set `GEMINI_PICK_IMAGE=true` under **Variables** to let
-Gemini compare the first five eligible article photos and pick the lead image.
-It sees resized previews; Facebook gets the original files. If Gemini
-cannot pick, the usual image order is used. Set `FB_MAX_POST_IMAGES=1` to
-publish only the selected image instead of a gallery. Image selection only
-runs on the publishing path, after the story is approved.
+### Visual review and publishing
+
+Open `output/preview.html` after a local dry run, or download and extract the
+run artifact and open `preview.html` offline. The pending workflow also
+exports it for a dry-run publish job. It contains the selected candidates,
+editorial decisions, captions, image checks and rendered JPEGs for AI approvals.
+It does not publish, predict Meta link previews or guarantee a subsequent
+live run selects the same stories. Discovery-only polling skips rendering.
+Dry runs can still make AI and permitted photo requests.
+
+`FB_PHOTO_DOMAINS` is empty by default: all uploaded artwork is original.
+After confirming rights to use and adapt the photos, list exact HTTPS hosts
+for both articles and image files (including redirects), comma-separated,
+for example `news.example.org,cdn.example.org`. No wildcards or implicit
+subdomains. Only list sources whose images are covered by your permissions.
+The list cannot establish the rights to any particular file.
+
+`FB_POST_MODE=photo` considers the permitted RSS image, then the article's declared
+Open Graph or Twitter preview. Page-body images are ignored. The selector
+checks promotional filenames, decoding, dimensions, URL reuse, exact file
+hashes and visual similarity against recent posts. Older history has no
+visual fingerprints. Resizing and recompression are often detectable;
+large crops and publisher branding can slip through. The retired
+`FB_MAX_POST_IMAGES` setting has no effect.
+
+With `GEMINI_PICK_IMAGE=true` and Gemini configured, one additional request
+per approved photo selection sends resized previews for relevance review.
+Gemini can reject all candidates, including a single image. An enabled but
+unavailable or inconclusive review selects original artwork. This is separate from
+caption approval. `FB_POST_MODE=card` uses original branded cards for both
+feed and Story. Use `link` for link shares. Facebook controls any preview
+on link shares, including the upload fallback.
+
+The renderer prioritizes security coverage, two labelled figures or one
+monetary amount matched against the RSS text, then an eligible photograph
+or illustrated headline. Matching checks the supplied text only. Review
+the facts and context before relying on numerical graphics. Square and
+portrait photos use a taller frame. Stories reserve space for Facebook's
+controls and can include a complete sentence from the approved caption.
+The bundled Space Grotesk, Inter and IBM Plex Mono fonts come from
+[Google Fonts](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl);
+their individual SIL Open Font Licenses are in `assets/fonts/`.
+
+The regular lane now demotes a category once it accounts for 30% of the
+recent window (`CATEGORY_DIVERSITY_MAX_SHARE=0.3`). Breaking stories are
+exempt. This affects ordering only.
 
 Other optional repository variables (`AUTO_POST`, `OPENROUTER_MODEL`,
 `FB_POST_MODE`, `FB_STORY_MODE`, score/cooldown thresholds,
@@ -235,9 +281,9 @@ report a vulnerability privately.
 
 ## Responsible use
 
-Feed content and images belong to their respective publishers. Posts
-credit the publisher and image source; check reuse rights before
-republishing assets outside this automation. This project is not
+Feed content and images belong to their respective publishers. Attribution
+does not establish reuse rights. Confirm permission before enabling photo
+publishing, or use card mode to avoid third-party photos. This project is not
 affiliated with Facebook/Meta, OpenRouter, or any listed publisher.
 
 ## License

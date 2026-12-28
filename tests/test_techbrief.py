@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.feeds import _collect_one_feed, _filter_hf_models, _filter_openrouter_models
+from src.history import recent_image_keys
 from src.metrics import build_metrics, percentile
 from src.pending import PendingStore, content_hash
 from src.publisher import (
@@ -492,6 +493,7 @@ class TechBriefTests(unittest.TestCase):
         ):
             evaluated, summary = select_and_publish(
                 stories=[breaking],
+                story_mode="off",
                 history=history,
                 auto_post=True,
                 min_post_score=22,
@@ -1071,6 +1073,7 @@ class TechBriefTests(unittest.TestCase):
                 published,
                 "summary one",
                 35,
+                image_url="https://a.example/first.jpg",
             )
             s2 = Story(
                 "OpenAI launches reasoning model globally today",
@@ -1079,12 +1082,15 @@ class TechBriefTests(unittest.TestCase):
                 published,
                 "summary two",
                 36,
+                image_url="https://b.example/second.jpg",
             )
             _pool = store.upsert_stories([s1, s2], now, min_score=18)
             self.assertEqual(store.pending_count(), 1)  # merged, not duplicated
             record = store.get(s1.link)
             self.assertIsNotNone(record)
             self.assertEqual(len(record["sources"]), 2)
+            self.assertEqual(record["image_url"], s1.image_url)
+            self.assertEqual(record["summary"], s1.summary)
             self.assertTrue(record["corroborated_at"])
             self.assertTrue(s1.first_seen_at)
 
@@ -1294,6 +1300,10 @@ class TechBriefTests(unittest.TestCase):
         self.assertNotIn("token", post_requests[0].full_url.lower())
 
     def test_publish_to_facebook_photo_uploads_image_with_hashtags_and_credit(self):
+        from PIL import Image
+
+        photo = io.BytesIO()
+        Image.new("RGB", (900, 600), "navy").save(photo, "JPEG")
         story = Story(
             "Title",
             "https://a.example/story",
@@ -1303,6 +1313,7 @@ class TechBriefTests(unittest.TestCase):
             10,
             ai_caption="A valid caption about the launch today.",
             ai_status="approved",
+            image_url="https://a.example/file.jpg",
         )
         captured_requests = []
 
@@ -1313,14 +1324,18 @@ class TechBriefTests(unittest.TestCase):
             return _FakeHTTPResponse({"id": "123_photo"})
 
         with (
-            patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
+            patch.dict(
+                os.environ,
+                {"FB_POST_MODE": "photo", "FB_PHOTO_DOMAINS": "a.example"},
+                clear=True,
+            ),
             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
             ok, post_id, status = publish_to_facebook(
                 story,
                 "123",
                 "system-token",
-                image_bytes=b"\xff\xd8\xff\xe0fakejpegdata",
+                image_bytes=photo.getvalue(),
                 image_content_type="image/jpeg",
             )
 
@@ -1332,7 +1347,9 @@ class TechBriefTests(unittest.TestCase):
         self.assertIn("multipart/form-data", post_request.get_header("Content-type"))
         body = post_request.data
         self.assertIn(b'name="source"; filename="image.jpg"', body)
-        self.assertIn(b"fakejpegdata", body)
+        self.assertNotIn(photo.getvalue(), body)
+        with Image.open(io.BytesIO(body[body.index(b"\xff\xd8\xff") :])) as rendered:
+            self.assertEqual(rendered.size, (1080, 1350))
         self.assertIn(b"#TechNews #Technology", body)
         self.assertIn(b"Image credit: TechCrunch", body)
         self.assertEqual(
@@ -1340,7 +1357,7 @@ class TechBriefTests(unittest.TestCase):
         )
         self.assertNotIn("token", post_request.full_url.lower())
 
-    def test_photo_post_uses_gemini_lead_or_falls_back_to_rss_image(self):
+    def test_photo_post_uses_gemini_lead_or_falls_back_to_artwork(self):
         from PIL import Image
 
         urls = ["https://img.example/rss.png", "https://img.example/hero.png"]
@@ -1352,7 +1369,7 @@ class TechBriefTests(unittest.TestCase):
                 )
                 images[url] = (output.getvalue(), "image/png")
 
-        for model_reply, expected in (("2", urls[1]), ("99", urls[0])):
+        for model_reply, expected in (("2", urls[1]), ("99", None)):
             story = Story(
                 "A new developer tool",
                 "https://example.com/tool",
@@ -1373,14 +1390,15 @@ class TechBriefTests(unittest.TestCase):
                     os.environ,
                     {
                         "FB_POST_MODE": "photo",
-                        "FB_MAX_POST_IMAGES": "1",
+                        "FB_PHOTO_DOMAINS": "example.com,img.example",
+                        "FB_MAX_POST_IMAGES": "5",
                         "GEMINI_PICK_IMAGE": "true",
                         "GEMINI_API_KEY": "gemini-key",
                         "GEMINI_MODEL": "gemini-3.1-flash-lite",
                     },
                     clear=True,
                 ),
-                patch("src.publisher.fetch_article_images", return_value=[urls[1]]),
+                patch("src.publisher.fetch_og_image", return_value=urls[1]),
                 patch("src.publisher.download_image", side_effect=images.__getitem__),
                 patch(
                     "src.ai.urllib.request.urlopen", return_value=model_response
@@ -1396,7 +1414,16 @@ class TechBriefTests(unittest.TestCase):
                 )
                 self.assertEqual(story.image_url, expected)
                 self.assertEqual(post.call_count, 1)
-                self.assertIn(images[expected][0], post.call_args.args[1])
+                self.assertEqual(story.layout, "photo" if expected else "headline")
+                if expected:
+                    self.assertEqual(
+                        story.image_hash, image_sha256(images[expected][0])
+                    )
+                    body = post.call_args.args[1]
+                    with Image.open(
+                        io.BytesIO(body[body.index(b"\xff\xd8\xff") :])
+                    ) as rendered:
+                        self.assertGreater(rendered.getpixel((540, 450))[2], 240)
                 vision.assert_called_once()
                 request = vision.call_args.args[0]
                 content = json.loads(request.data)["messages"][1]["content"]
@@ -1448,7 +1475,7 @@ class TechBriefTests(unittest.TestCase):
         with (
             patch(
                 "src.publisher.story_image_bytes",
-                return_value=(b"\xff\xd8\xff\xe0fakejpegdata", "image/jpeg"),
+                return_value=(None, None),
             ),
             patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
@@ -1498,7 +1525,7 @@ class TechBriefTests(unittest.TestCase):
         with (
             patch(
                 "src.publisher.story_image_bytes",
-                return_value=(b"\xff\xd8\xff\xe0fakejpegdata", "image/jpeg"),
+                return_value=(None, None),
             ),
             patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
@@ -1536,7 +1563,7 @@ class TechBriefTests(unittest.TestCase):
         with (
             patch(
                 "src.publisher.story_image_bytes",
-                return_value=(b"\xff\xd8\xff\xe0fakejpegdata", "image/jpeg"),
+                return_value=(None, None),
             ),
             patch("src.publisher.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
@@ -1554,7 +1581,7 @@ class TechBriefTests(unittest.TestCase):
             "NVIDIA announces new GPU",
             "https://a.example/gpu",
             "Src",
-            "2026-11-29T10:00:00+00:00",
+            datetime.now(UTC).isoformat(),
             "Specs details",
             14,
             image_url="https://img.example/gpu.jpg",
@@ -1601,7 +1628,7 @@ class TechBriefTests(unittest.TestCase):
             "NVIDIA announces new GPU",
             "https://a.example/gpu",
             "Src",
-            "2026-11-29T10:00:00+00:00",
+            datetime.now(UTC).isoformat(),
             "Specs details",
             14,
             image_url="https://img.example/gpu.jpg",
@@ -1664,7 +1691,7 @@ class TechBriefTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
-            patch("src.publisher.story_images", return_value=[]),
+            patch("src.publisher.story_image_bytes", return_value=(None, None)),
             patch("src.publisher.render_feed_card", return_value=(None, None)),
             patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
         ):
@@ -1681,7 +1708,7 @@ class TechBriefTests(unittest.TestCase):
         def fake_urlopen(req, timeout=20):
             return _FakeBytesResponse(html_bytes, "text/html")
 
-        with patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("src.publisher._photo_client.open", side_effect=fake_urlopen):
             self.assertEqual(
                 fetch_og_image("https://example.com/news/story"),
                 "https://example.com/img/story.jpg",
@@ -1690,7 +1717,7 @@ class TechBriefTests(unittest.TestCase):
     def test_download_image_validates_type_and_uses_magic_bytes(self):
         jpeg = b"\xff\xd8\xff\xe0data"
         with patch(
-            "src.techbrief.urllib.request.urlopen",
+            "src.publisher._photo_client.open",
             return_value=_FakeBytesResponse(jpeg, "application/octet-stream"),
         ):
             data, content_type = download_image("https://img.example/x")
@@ -1698,7 +1725,7 @@ class TechBriefTests(unittest.TestCase):
         self.assertEqual(content_type, "image/jpeg")
 
         with patch(
-            "src.techbrief.urllib.request.urlopen",
+            "src.publisher._photo_client.open",
             return_value=_FakeBytesResponse(b"<html>nope</html>", "text/html"),
         ):
             self.assertEqual(download_image("https://img.example/x"), (None, None))
@@ -1720,7 +1747,7 @@ class TechBriefTests(unittest.TestCase):
             "Deal: 50% off laptop",
             "https://a.example/deal",
             "Src",
-            "2026-11-29T11:00:00+00:00",
+            datetime.now(UTC).isoformat(),
             "Buy now",
             15,
         )
@@ -1728,7 +1755,7 @@ class TechBriefTests(unittest.TestCase):
             "NVIDIA announces new GPU",
             "https://a.example/gpu",
             "Src",
-            "2026-11-29T10:00:00+00:00",
+            datetime.now(UTC).isoformat(),
             "Specs details",
             14,
         )
@@ -1751,6 +1778,7 @@ class TechBriefTests(unittest.TestCase):
         ):
             evaluated, summary = select_and_publish(
                 stories=[s1, s2],
+                story_mode="off",
                 history=history,
                 auto_post=True,
                 min_post_score=6,
@@ -1916,9 +1944,14 @@ class TechBriefTests(unittest.TestCase):
                     )
                 self.assertEqual(result, caption if status == "approved" else None)
 
+    @patch.dict(os.environ, {"FB_PHOTO_DOMAINS": "technode.com"}, clear=True)
     def test_story_image_bytes_skips_reused_url_and_hash(self):
+        from PIL import Image
+
         banner_bytes = b"\xff\xd8\xff\xe0technode-banner"
-        unique_bytes = b"\xff\xd8\xff\xe0unique-article-photo"
+        photo = io.BytesIO()
+        Image.new("RGB", (800, 600), "navy").save(photo, "JPEG")
+        unique_bytes = photo.getvalue()
         banner_hash = image_sha256(banner_bytes)
 
         # 1. Reused URL skips downloading the feed image and falls back to og:image.
@@ -1929,7 +1962,7 @@ class TechBriefTests(unittest.TestCase):
             "2026-12-23T10:00:00+00:00",
             "Sum",
             20,
-            image_url="https://technode.com/banner.jpg?utm_source=rss",
+            image_url="https://technode.com/old.jpg?utm_source=rss",
         )
         with (
             patch(
@@ -1942,7 +1975,7 @@ class TechBriefTests(unittest.TestCase):
             ) as mock_dl,
         ):
             data, ctype = story_image_bytes(
-                story, used_image_urls={"https://technode.com/banner.jpg"}
+                story, used_image_urls={"https://technode.com/old.jpg"}
             )
         self.assertEqual(data, unique_bytes)
         self.assertEqual(ctype, "image/jpeg")
@@ -1958,7 +1991,7 @@ class TechBriefTests(unittest.TestCase):
             "2026-12-23T11:00:00+00:00",
             "Sum",
             20,
-            image_url="https://technode.com/banner-copy.jpg",
+            image_url="https://technode.com/copy.jpg",
         )
         with (
             patch("src.publisher.fetch_og_image", return_value=None),
@@ -1972,12 +2005,136 @@ class TechBriefTests(unittest.TestCase):
         self.assertIsNone(ctype2)
         self.assertEqual(story2.image_hash, "")
 
+    @patch.dict(os.environ, {"FB_PHOTO_DOMAINS": "example.com"}, clear=True)
+    def test_rejects_publisher_banner_and_related_page_images(self):
+        story = Story(
+            "Iberia incident",
+            "https://example.com/a",
+            "News",
+            "Unknown",
+            "",
+            20,
+            image_url="https://example.com/TechNode-News-Feed-2026.jpg",
+        )
+        page = b"""<head><meta property="og:image" content="/ad-banner.png"></head>
+            <body><img src="/bulldozers.png"><meta name="twitter:image" content="/other.jpg"></body>"""
+        with (
+            patch(
+                "src.publisher._photo_client.open",
+                return_value=_FakeBytesResponse(page),
+            ),
+            patch("src.publisher.download_image") as download,
+        ):
+            self.assertEqual(story_image_bytes(story), (None, None))
+        download.assert_not_called()
+        self.assertIsNone(story.image_url)
+
+    @patch.dict(os.environ, {"FB_PHOTO_DOMAINS": "example.com"}, clear=True)
+    @patch("src.publisher.fetch_og_image", return_value=None)
+    def test_rejects_bad_small_and_visually_repeated_photos(self, _preview):
+        from PIL import Image, ImageDraw
+
+        photo = Image.new("RGB", (1200, 800), "white")
+        ImageDraw.Draw(photo).ellipse((160, 100, 900, 660), fill="navy")
+
+        def jpeg(size):
+            out = io.BytesIO()
+            photo.resize(size).save(out, "JPEG")
+            return out.getvalue()
+
+        first = Story(
+            "A",
+            "https://example.com/a",
+            "News",
+            "Unknown",
+            "",
+            20,
+            image_url="https://example.com/one.jpg",
+        )
+        with patch(
+            "src.publisher.download_image",
+            return_value=(jpeg(photo.size), "image/jpeg"),
+        ):
+            self.assertIsNotNone(story_image_bytes(first)[0])
+        self.assertIsNotNone(first.image_dhash)
+        keys = recent_image_keys({"posts": [{"image_dhash": first.image_dhash}]})
+        for data in (b"bad jpeg", jpeg((120, 80)), jpeg((900, 600))):
+            other = Story(
+                "B",
+                "https://example.com/b",
+                "News",
+                "Unknown",
+                "",
+                20,
+                image_url="https://example.com/two.jpg",
+            )
+            with patch(
+                "src.publisher.download_image", return_value=(data, "image/jpeg")
+            ):
+                self.assertEqual(story_image_bytes(other, *keys), (None, None))
+
+    def test_visual_veto_uses_branded_cards_for_feed_and_story(self):
+        from PIL import Image
+
+        story = Story(
+            "New chip",
+            "https://example.com/chip",
+            "News",
+            "Unknown",
+            "",
+            20,
+            image_url="https://example.com/lead.jpg",
+            ai_status="approved",
+            ai_caption="Chip news",
+        )
+        photo = io.BytesIO()
+        Image.new("RGB", (800, 600), "navy").save(photo, "JPEG")
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GEMINI_PICK_IMAGE": "true",
+                    "FB_PHOTO_DOMAINS": "example.com",
+                    "GEMINI_API_KEY": "test",
+                    "GEMINI_MODEL": "test",
+                },
+                clear=True,
+            ),
+            patch(
+                "src.publisher.download_image",
+                return_value=(photo.getvalue(), "image/jpeg"),
+            ) as download,
+            patch("src.publisher.fetch_og_image", return_value=None),
+            patch(
+                "src.ai.urllib.request.urlopen",
+                return_value=_FakeHTTPResponse(
+                    {"choices": [{"message": {"content": "0"}}]}
+                ),
+            ) as vision,
+            patch("src.publisher.resolve_page_token", return_value="token"),
+            patch("src.publisher._fb_post", return_value=(True, "photo", "ok")) as post,
+            patch(
+                "src.publisher.render_feed_card", return_value=(b"card", "image/jpeg")
+            ) as feed,
+            patch(
+                "src.publisher.render_story_card", return_value=(b"story", "image/jpeg")
+            ) as vertical,
+        ):
+            _, _, story.post_status = publish_to_facebook(story, "123", "token")
+            self.assertTrue(publish_photo_story(story, "123", "token")[0])
+        vision.assert_called_once()
+        download.assert_called_once()
+        feed.assert_called_once_with(story, None)
+        vertical.assert_called_once_with(story, None)
+        self.assertNotIn(b"Image credit:", post.call_args_list[0].args[1])
+        self.assertIsNone(story.image_url)
+
     def test_pipeline_records_image_key_and_passes_dedup_sets(self):
         story = Story(
             "New chip launched",
             "https://a.example/chip",
             "Src",
-            "2026-12-23T10:00:00+00:00",
+            datetime.now(UTC).isoformat(),
             "Specs",
             20,
             image_url="https://img.example/chip.jpg",
@@ -1999,6 +2156,7 @@ class TechBriefTests(unittest.TestCase):
         def fake_fb(s, *args, **kwargs):
             seen_args["fb"] = kwargs
             s.image_hash = "cafebabe"
+            s.image_dhash = 123456
             return True, "123_1", "published_photo"
 
         def fake_story(s, *args, **kwargs):
@@ -2036,6 +2194,136 @@ class TechBriefTests(unittest.TestCase):
             history["posts"][-1]["image_url"], "https://img.example/chip.jpg"
         )
         self.assertEqual(history["posts"][-1]["image_hash"], "cafebabe")
+        self.assertIn(123456, recent_image_keys(history)[2])
+
+    @patch.dict(os.environ, {"FB_PHOTO_DOMAINS": "example.com"}, clear=True)
+    def test_story_never_substitutes_changed_photo_at_same_url(self):
+        story = Story(
+            "New chip",
+            "https://example.com/chip",
+            "News",
+            "Unknown",
+            "",
+            20,
+            image_url="https://example.com/lead.jpg",
+            image_hash=image_sha256(b"selected"),
+            post_status="published_photo",
+        )
+        with (
+            patch(
+                "src.publisher.download_image",
+                return_value=(b"replacement", "image/jpeg"),
+            ),
+            patch(
+                "src.publisher.render_story_card", return_value=(b"card", "image/jpeg")
+            ) as render,
+            patch("src.publisher.resolve_page_token", return_value="token"),
+            patch("src.publisher._fb_post", return_value=(True, "photo", "ok")),
+        ):
+            self.assertTrue(publish_photo_story(story, "123", "test")[0])
+        render.assert_called_once_with(story, None)
+
+    def test_pending_cache_cannot_bypass_freshness_or_consume_ai_slots(self):
+        now = datetime.now(UTC)
+        current = Story(
+            "Cloud provider releases a security update",
+            "https://a.example/new",
+            "News",
+            now.isoformat(),
+            "",
+            22,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PendingStore(Path(tmp) / "pending.json")
+            for index, (title, hours) in enumerate(
+                [
+                    ("Best of 2026: Anthropic pauses billing change", 1),
+                    ("Weekly roundup: Major cyberattack", 1),
+                    ("New AI investment", 25),
+                    ("Future announcement", -2),
+                ]
+            ):
+                old = Story(
+                    title,
+                    f"https://a.example/{index}",
+                    "News",
+                    (now - timedelta(hours=hours)).isoformat(),
+                    "",
+                    50,
+                )
+                store.upsert_stories([old], now, 18)
+                store.mark_ai_evaluated(
+                    old, "approved", "ok", "Old cached caption", now
+                )
+                self.assertFalse(is_breaking_story(old, [old], now)[0])
+            with (
+                patch(
+                    "src.pipeline.generate_ai_caption",
+                    return_value=("New caption", "approved", "ok"),
+                ) as ai,
+                patch(
+                    "src.pipeline.publish_to_facebook",
+                    return_value=(True, "id", "published_photo"),
+                ) as post,
+            ):
+                evaluated, _ = select_and_publish(
+                    [current],
+                    {},
+                    True,
+                    18,
+                    0,
+                    1,
+                    1,
+                    "123",
+                    "test",
+                    "v21.0",
+                    pending_store=store,
+                    story_mode="off",
+                )
+            self.assertEqual(evaluated, [current])
+            ai.assert_called_once_with(current, ())
+            self.assertIs(post.call_args.args[0], current)
+
+    def test_new_coverage_forces_editorial_recheck_before_posting(self):
+        now = datetime.now(UTC)
+        story = Story(
+            "Ant Group restrictions on Anthropic",
+            "https://example.com/news",
+            "News",
+            now.isoformat(),
+            "",
+            40,
+        )
+        previous = "Chinese developers block Anthropic"
+        history = {"posts": [{"title": previous, "posted_at": now.isoformat()}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PendingStore(Path(tmp) / "queue.json")
+            store.upsert_stories([story], now, 18)
+            store.mark_ai_evaluated(
+                story, "approved", "ok", "Old caption", now - timedelta(minutes=5)
+            )
+            with (
+                patch(
+                    "src.pipeline.generate_ai_caption",
+                    return_value=(None, "rejected_by_ai", "Repeated story"),
+                ) as ai,
+                patch("src.pipeline.publish_to_facebook") as post,
+            ):
+                select_and_publish(
+                    [story],
+                    history,
+                    True,
+                    18,
+                    0,
+                    1,
+                    1,
+                    "123",
+                    "test",
+                    "v21.0",
+                    pending_store=store,
+                )
+            ai.assert_called_once_with(story, (previous,))
+            post.assert_not_called()
 
     def test_render_story_card_outputs_vertical_jpeg(self):
         import io
@@ -2073,13 +2361,191 @@ class TechBriefTests(unittest.TestCase):
         with Image.open(io.BytesIO(card_with_photo)) as img2:
             self.assertEqual(img2.size, (CARD_WIDTH, CARD_HEIGHT))
 
-        # Feed card (1080x1080, no third-party image)
+        # Feed card (4:5, no third-party image or clipped RSS summary)
+        self.assertEqual((FEED_WIDTH, FEED_HEIGHT), (1080, 1350))
+        story.source = "Latest News From Euronews | Euronews RSS"
+        self.assertEqual(story.publisher_label, "Euronews")
         feed_bytes, feed_ctype = render_feed_card(story)
+        story.summary = "different summary"
+        self.assertEqual(render_feed_card(story)[0], feed_bytes)
         self.assertEqual(feed_ctype, "image/jpeg")
         with Image.open(io.BytesIO(feed_bytes)) as img3:
             self.assertEqual(img3.size, (FEED_WIDTH, FEED_HEIGHT))
 
-    def test_publish_multi_photo_uses_attached_media(self):
+    def test_balanced_text_keeps_amounts_and_versions_intact(self):
+        from PIL import Image, ImageDraw
+
+        from src.story_card import _load_font, _wrap_text
+
+        draw = ImageDraw.Draw(Image.new("RGB", (1080, 1350)))
+        font = _load_font(88, bold=True)
+        self.assertEqual(font.getname()[0], "Space Grotesk")
+        for text, phrase in (
+            ("Company introduces Grok 4.5", "Grok 4.5"),
+            ("Fund raises $10 billion in cash", "$10 billion"),
+        ):
+            lines = _wrap_text(draw, text, font, 948, 4)
+            self.assertEqual(" ".join(lines), text)
+            self.assertIn(phrase, "\n".join(lines))
+            self.assertTrue(all(font.getlength(line) <= 948 for line in lines))
+        self.assertFalse(_wrap_text(draw, "W" * 90, font, 948, 5))
+
+    def test_editorial_designs_use_source_amounts_and_approved_copy(self):
+        from src.story_card import editorial_layout, render_feed_card, render_story_card
+
+        amount = "Chipmaker commits $10 billion to expansion"
+        pair = "First plan: $20\nSecond plan: $30"
+        comparison = "Monthly prices for two plans\n" + pair
+        story = Story(
+            "Chipmaker expansion",
+            "https://example.com/",
+            "Example",
+            "Unknown",
+            "",
+            30,
+            ai_status="approved",
+        )
+        for caption, source, expected in (
+            (amount, amount, "number"),
+            (amount, "up to $10 billion", "headline"),
+            (amount, "C$10 billion", "headline"),
+            (comparison, pair.replace("\n", "; "), "comparison"),
+            (comparison, pair.replace("$30", "$300"), "headline"),
+            (comparison, pair.replace("$30", "$30 billion"), "headline"),
+            (comparison, pair.replace("$20", "$30"), "headline"),
+        ):
+            story.summary = source
+            story.ai_caption = caption + "\n\n#Tech"
+            self.assertEqual(editorial_layout(story), expected)
+            if expected != "headline":
+                self.assertTrue(render_feed_card(story)[0].startswith(b"\xff\xd8"))
+                self.assertTrue(render_story_card(story)[0].startswith(b"\xff\xd8"))
+        story.category = "cybersecurity-privacy"
+        self.assertEqual(editorial_layout(story, True), "security")
+        self.assertTrue(render_story_card(story)[0])
+        story.category = "software-developer-tools"
+        self.assertEqual(editorial_layout(story, True), "photo")
+        self.assertTrue(render_feed_card(story)[0])
+        story.ai_status = "rejected"
+        story.title = "W" * 120
+        with self.assertRaises(ValueError):
+            render_feed_card(story)
+
+    def test_photo_policy_requires_exact_hosts_and_respects_card_mode(self):
+        from src.publisher import _PhotoRedirect
+
+        for mode, hosts in (
+            ("photo", ""),
+            ("photo", "example.com"),
+            ("card", "example.com,img.example.com"),
+        ):
+            story = Story(
+                "New device",
+                "https://example.com/news",
+                "Source",
+                "Unknown",
+                "",
+                30,
+                image_url="https://img.example.com/device.jpg",
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {"FB_POST_MODE": mode, "FB_PHOTO_DOMAINS": hosts},
+                    clear=True,
+                ),
+                patch("src.publisher.fetch_og_image", return_value=None),
+                patch("src.publisher.download_image") as download,
+            ):
+                self.assertEqual(story_image_bytes(story), (None, None))
+                self.assertIsNone(story.image_url)
+                self.assertEqual(story.layout, "headline")
+                download.assert_not_called()
+                self.assertIsNone(
+                    _PhotoRedirect().redirect_request(
+                        None, None, 302, "", {}, "https://example.com.evil.test/x"
+                    )
+                )
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_dry_run_preview_is_offline_escaped_and_matches_uploads(self):
+        from src.reports import write_outputs
+        from src.story_card import render_feed_card, render_story_card
+
+        story = Story(
+            "A new tool for developers",
+            "https://example.com/story",
+            "Example",
+            datetime.now(UTC).isoformat(),
+            "",
+            30,
+            ai_status="approved",
+            ai_caption="A new tool for developers\nA short explanation.",
+            category="artificial-intelligence",
+        )
+        rejected = Story(
+            "<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "Bad",
+            "Unknown",
+            "",
+            10,
+            ai_status="rejected",
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("src.reports.OUTPUT_DIR", Path(tmp)),
+            patch("src.publisher._photo_client.open") as download,
+            patch("src.publisher._fb_post") as post,
+            patch(
+                "src.pipeline.generate_ai_caption",
+                return_value=(story.ai_caption, "approved", "Release"),
+            ),
+        ):
+            evaluated, summary = select_and_publish(
+                [story], {}, False, 20, 4, 1, 5, "", "", "v21.0"
+            )
+            self.assertEqual(story.story_status, "dry_run_preview")
+            write_outputs([*evaluated, rejected], [], 5, summary)
+            preview = (Path(tmp) / "preview.html").read_text(encoding="utf-8")
+            self.assertIn("&lt;script&gt;", preview)
+            self.assertNotIn("javascript:", preview)
+            self.assertEqual(preview.count("data:image/jpeg;base64,"), 2)
+            self.assertIn("#TechNews #Technology", preview)
+            for render in (render_feed_card, render_story_card):
+                self.assertIn(base64.b64encode(render(story)[0]).decode(), preview)
+            download.assert_not_called()
+            post.assert_not_called()
+
+    @patch.dict(os.environ, {"FB_PHOTO_DOMAINS": "example.com"}, clear=True)
+    def test_failed_design_never_posts_raw_photo(self):
+        story = Story(
+            "W" * 120,
+            "https://example.com/a",
+            "Source",
+            "Unknown",
+            "",
+            30,
+            ai_status="approved",
+            ai_caption="Caption",
+            image_url="https://example.com/photo.jpg",
+        )
+        with (
+            patch("src.publisher.resolve_page_token", return_value="token"),
+            patch(
+                "src.publisher.story_image_bytes", return_value=(b"raw", "image/jpeg")
+            ),
+            patch("src.publisher._fb_post") as post,
+        ):
+            self.assertEqual(
+                publish_to_facebook(story, "123", "test")[2], "feed_render_failed"
+            )
+            self.assertEqual(
+                publish_photo_story(story, "123", "test")[2], "story_render_failed"
+            )
+            post.assert_not_called()
+
+    def test_legacy_gallery_setting_cannot_publish_multiple_photos(self):
         story = Story(
             "Launch event roundup",
             "https://a.example/roundup",
@@ -2090,43 +2556,41 @@ class TechBriefTests(unittest.TestCase):
             ai_caption="Event recap with multiple photos.",
             ai_status="approved",
         )
-        images = [
-            ("https://img.example/1.jpg", b"\xff\xd8\xff\xe0img1", "image/jpeg"),
-            ("https://img.example/2.jpg", b"\xff\xd8\xff\xe0img2", "image/jpeg"),
-            ("https://img.example/3.jpg", b"\xff\xd8\xff\xe0img3", "image/jpeg"),
-        ]
-        captured_requests = []
-        upload_seq = iter(["m1", "m2", "m3"])
+        from PIL import Image
 
-        def fake_urlopen(req, timeout=30):
-            captured_requests.append(req)
-            if "fields=access_token" in req.full_url:
-                return _FakeHTTPResponse({"access_token": "page-token-xyz"})
-            if req.full_url.endswith("/photos"):
-                return _FakeHTTPResponse({"id": next(upload_seq)})
-            return _FakeHTTPResponse({"id": "123_multi"})
-
+        photo = io.BytesIO()
+        Image.new("RGB", (800, 600), "navy").save(photo, "PNG", compress_level=0)
+        story.image_url = "https://img.example/lead.png"
         with (
-            patch.dict(os.environ, {"FB_POST_MODE": "photo"}),
-            patch("src.publisher.story_images", return_value=images),
-            patch("src.techbrief.urllib.request.urlopen", side_effect=fake_urlopen),
+            patch.dict(
+                os.environ,
+                {
+                    "FB_POST_MODE": "photo",
+                    "FB_MAX_POST_IMAGES": "5",
+                    "FB_PHOTO_DOMAINS": "a.example,img.example",
+                },
+                clear=True,
+            ),
+            patch(
+                "src.publisher.fetch_og_image",
+                return_value="https://img.example/other.png",
+            ),
+            patch(
+                "src.publisher.download_image",
+                return_value=(photo.getvalue(), "image/png"),
+            ) as download,
+            patch("src.publisher.resolve_page_token", return_value="token"),
+            patch("src.publisher._fb_post", return_value=(True, "photo", "ok")) as post,
         ):
-            ok, post_id, status = publish_to_facebook(story, "123", "system-token")
-
-        self.assertTrue(ok)
-        self.assertEqual(post_id, "123_multi")
-        self.assertEqual(status, "published_multi_photo_3")
-        post_requests = [r for r in captured_requests if r.get_method() == "POST"]
-        self.assertEqual(len(post_requests), 4)
-        for req in post_requests[:3]:
-            self.assertTrue(req.full_url.endswith("/photos"))
-            self.assertIn(b"false", req.data)
-        feed_req = post_requests[3]
-        self.assertTrue(feed_req.full_url.endswith("/feed"))
-        form = urllib.parse.parse_qs(feed_req.data.decode("utf-8"))
-        self.assertEqual(json.loads(form["attached_media[0]"][0]), {"media_fbid": "m1"})
-        self.assertEqual(json.loads(form["attached_media[1]"][0]), {"media_fbid": "m2"})
-        self.assertEqual(json.loads(form["attached_media[2]"][0]), {"media_fbid": "m3"})
+            self.assertEqual(
+                publish_to_facebook(story, "123", "token"),
+                (True, "photo", "published_photo"),
+            )
+        download.assert_called_once_with(story.image_url)
+        post.assert_called_once()
+        self.assertTrue(post.call_args.args[0].endswith("/photos"))
+        self.assertNotIn(photo.getvalue(), post.call_args.args[1])
+        self.assertEqual(story.image_hash, image_sha256(photo.getvalue()))
 
 
 if __name__ == "__main__":

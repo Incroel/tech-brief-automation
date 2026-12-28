@@ -43,9 +43,11 @@ a personal computer online.
 - No emojis or em dashes.
 - Do not claim independent verification based only on an RSS feed.
 
-## Future UI
+## Editorial review
 
-A lightweight web dashboard could display candidates, approval state,
-and publishing history. This is intentionally deferred to keep the
-system free and simple; GitHub Actions summaries and artifacts serve
-as the initial interface.
+Publishing dry runs package a static `preview.html` with captions, source
+links, decisions and embedded feed and Story JPEGs. Inspect the whole
+headline, credit and supporting text at phone size. Check figures against
+the article and confirm reuse rights before adding any photo host.
+The review page has no publish controls. Live posting still uses the
+workflow settings and editorial gate.
