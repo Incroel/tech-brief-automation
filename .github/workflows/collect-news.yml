@@ -192,7 +192,7 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: "Restore posted history (actions/cache)"
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/posted_history.json
           key: techbrief-history-${{ github.run_id }}
@@ -229,7 +229,7 @@ jobs:
 
       - name: "Save posted history (actions/cache)"
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: data/posted_history.json
           key: techbrief-history-${{ github.run_id }}
