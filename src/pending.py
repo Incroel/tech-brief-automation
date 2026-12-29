@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .ai import sanitize_image_query
 from .config import ROOT
 from .models import Story
 from .utils import atomic_write_text, normalize_url, titles_look_similar
@@ -56,6 +57,7 @@ def story_to_record(story: Story, now: datetime) -> dict[str, Any]:
         "summary": story.summary,
         "score": story.score,
         "image_url": story.image_url,
+        "image_query": sanitize_image_query(story.image_query),
         "category": story.category,
         "categories": list(story.categories),
         "region": story.region,
@@ -88,6 +90,7 @@ def record_to_story(record: dict[str, Any]) -> Story:
         summary=str(record.get("summary", "")),
         score=int(record.get("score") or 0),
         image_url=record.get("image_url"),
+        image_query=sanitize_image_query(record.get("image_query")),
         ai_caption=record.get("ai_caption"),
         ai_status=str(record.get("ai_status") or "not_requested"),
         ai_reason=record.get("ai_reason"),
@@ -206,6 +209,8 @@ class PendingStore:
                         record["title"] = story.title
                         record["summary"] = story.summary
                         record["image_url"] = story.image_url
+                        if record.get("ai_content_hash") != content_hash(story):
+                            record["image_query"] = ""
                     self.dirty = True
                 # A materially updated rejected story may be reconsidered;
                 # never reopen already-published stories over minor RSS edits.
@@ -242,6 +247,7 @@ class PendingStore:
             "approved",
             "rejected_by_ai",
         ):
+            story.image_query = sanitize_image_query(record.get("image_query"))
             return (
                 str(record.get("ai_caption") or ""),
                 str(record.get("ai_status")),
@@ -269,6 +275,11 @@ class PendingStore:
             record["ai_status"] = ai_status
             record["ai_reason"] = ai_reason
             record["ai_caption"] = caption
+            record["image_query"] = (
+                sanitize_image_query(story.image_query)
+                if ai_status == "approved"
+                else ""
+            )
             record["ai_content_hash"] = content_hash(story)
             record["ai_evaluated_at"] = _iso(now)
             if ai_status == "rejected_by_ai":

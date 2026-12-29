@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -14,9 +15,11 @@ import urllib.request
 import uuid
 from collections.abc import Iterator
 from html.parser import HTMLParser
+from itertools import islice
 from typing import Any
 
-from .ai import pick_story_image
+from .ai import GEMINI_IMAGE_LIMIT, photo_query, pick_story_image
+from .commons import commons_photos, is_commons_image
 from .config import (
     DEFAULT_GRAPH_VERSION,
     IMAGE_EXTENSIONS,
@@ -72,7 +75,7 @@ def _permitted(url: str) -> bool:
 
 class _PhotoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _permitted(newurl):
+        if not _permitted(newurl) or is_commons_image(req.full_url):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -85,7 +88,11 @@ def download_image(url: str, timeout: int = 30) -> tuple[bytes | None, str | Non
     if not url or urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
         return None, None
     request = urllib.request.Request(
-        url, headers={"User-Agent": "TheTechBriefBot/1.0"}, method="GET"
+        url,
+        headers={
+            "User-Agent": "TheTechBriefBot/1.0 (https://github.com/Incroel/tech-brief-automation)"
+        },
+        method="GET",
     )
     try:
         with _photo_client.open(request, timeout=timeout) as response:
@@ -103,6 +110,7 @@ def download_image(url: str, timeout: int = 30) -> tuple[bytes | None, str | Non
     except (
         urllib.error.HTTPError,
         urllib.error.URLError,
+        http.client.HTTPException,
         TimeoutError,
         OSError,
         ValueError,
@@ -227,11 +235,11 @@ def _image_dhash(data: bytes) -> int | None:
     )
 
 
-def _image_candidates(story: Story) -> Iterator[str]:
+def _image_candidates(story: Story, supplied: bool) -> Iterator[tuple[str, str]]:
     if story.image_url:
-        yield story.image_url
-    if preview := fetch_og_image(story.link):
-        yield preview
+        yield story.image_url, ""
+    if not supplied and (preview := fetch_og_image(story.link)):
+        yield preview, ""
 
 
 def story_image_bytes(
@@ -242,89 +250,124 @@ def story_image_bytes(
     *,
     supplied: bytes | None = None,
 ) -> tuple[bytes | None, str | None]:
-    """Choose a permitted photo or an original graphic for both formats."""
+    """Prefer a cleared publisher photo, then try Gemini-reviewed Commons photos."""
     story.image_notes.clear()
-    story.layout = editorial_layout(story)
+    story.image_credit = ""
+    story.layout = "link"
 
-    def graphic(reason: str) -> tuple[None, None]:
+    def no_photo(reason: str) -> tuple[None, None]:
         story.image_notes.append(reason)
         story.image_url, story.image_hash, story.image_dhash = None, "", None
         return None, None
 
-    if post_mode() == "card" or story.layout != "headline":
-        return graphic("Original graphic selected by editorial layout or card mode.")
-    if not _permitted(story.link):
-        return graphic("Publisher outside the photo reuse list.")
+    if post_mode() == "card":
+        story.layout = editorial_layout(story)
+        return no_photo("Original graphic selected by card mode.")
+    if post_mode() == "link":
+        return no_photo("Link mode selected.")
     rank = env_bool("GEMINI_PICK_IMAGE")
-    if rank and not (os.getenv("GEMINI_API_KEY") and os.getenv("GEMINI_MODEL")):
-        return graphic("Visual review is enabled but unconfigured.")
+    if rank and not (
+        os.getenv("GEMINI_API_KEY", "").strip()
+        and os.getenv("GEMINI_MODEL", "").strip()
+    ):
+        return no_photo("Visual review is enabled but unconfigured.")
     seen_urls = set(used_image_urls or ())
     seen_hashes = set(used_image_hashes or ())
     seen_visuals = set(used_image_dhashes or ())
-    photos: list[tuple[str, bytes, str, str, int]] = []
-    candidates = (
-        [story.image_url or ""] if supplied is not None else _image_candidates(story)
-    )
-    for index, url in enumerate(candidates, 1):
-        label = f"Candidate {index}: "
-        if not _permitted(url):
+
+    def check(url: str, credit: str, label: str) -> tuple[bytes, str, str, int] | None:
+        if not (is_commons_image(url) if credit else _permitted(url)):
             story.image_notes.append(label + "image host outside the reuse list.")
-            continue
+            return None
         if not _eligible_image_url(url):
             story.image_notes.append(label + "unsuitable filename.")
-            continue
+            return None
         norm = normalize_url(url)
         if norm in seen_urls:
             story.image_notes.append(label + "duplicate URL.")
-            continue
+            return None
         seen_urls.add(norm)
-        data, content_type = (
-            download_image(url)
-            if supplied is None
-            else (supplied, _sniff_image_content_type(supplied, ""))
-        )
-        if not data or content_type not in IMAGE_EXTENSIONS:
+        data: bytes | None
+        if supplied is not None:
+            data, content_type = supplied, _sniff_image_content_type(supplied, "")
+        elif credit:
+            data, content_type = download_image(url, timeout=10)
+        else:
+            data, content_type = download_image(url)
+        if not data or not content_type or content_type not in IMAGE_EXTENSIONS:
             story.image_notes.append(label + "download or format failed.")
-            continue
+            return None
         digest = image_sha256(data)
         if digest in seen_hashes:
             story.image_notes.append(label + "duplicate file.")
-            continue
+            return None
         dhash = _image_dhash(data)
         if dhash is None:
             story.image_notes.append(label + "failed size or decoding checks.")
-            continue
+            return None
         # ponytail: dHash handles resizing/recompression, not major crops.
         # Flat graphics have no reliable edges; use their exact digest only.
         if 6 <= dhash.bit_count() <= 58:
             if any((dhash ^ old).bit_count() <= 5 for old in seen_visuals):
                 story.image_notes.append(label + "visually similar to another image.")
-                continue
+                return None
             seen_visuals.add(dhash)
         seen_hashes.add(digest)
-        photos.append((url, data, content_type, digest, dhash))
-        if not rank:
-            break
-    choice = (
-        pick_story_image(story, [photo[1] for photo in photos])
-        if rank and photos
-        else None
-    )
-    if not photos:
-        return graphic("No eligible photo.")
-    if rank and choice is None:
-        return graphic("Visual review unavailable or inconclusive.")
-    if choice == -1:
-        return graphic("Visual review rejected all photos.")
-    story.image_url, data, content_type, story.image_hash, story.image_dhash = photos[
-        choice or 0
-    ]
-    story.layout = "photo"
-    story.image_notes.append(
-        "Passed duplicate checks. "
-        + ("Gemini selected the photo." if rank else "Visual review disabled.")
-    )
-    return data, content_type
+        return data, content_type, digest, dhash
+
+    for source in ("Publisher", "Commons"):
+        if source == "Publisher":
+            if not _permitted(story.link):
+                story.image_notes.append("Publisher outside the photo reuse list.")
+                continue
+            candidates = _image_candidates(story, supplied is not None)
+        else:
+            if not rank or supplied is not None or story.ai_status != "approved":
+                break
+            query = photo_query(story)
+            if not query:
+                break
+            story.image_notes.append(f"Commons search: {query}.")
+            candidates = (
+                (url, f"Illustrative photo: Wikimedia Commons ({license_name}) {page}")
+                for url, page, license_name in commons_photos(query)
+                if normalize_url(url) not in seen_urls
+            )
+        photos = []
+        for index, (url, credit) in enumerate(
+            islice(candidates, GEMINI_IMAGE_LIMIT), 1
+        ):
+            checked = check(url, credit, f"{source} candidate {index}: ")
+            if checked:
+                photos.append((url, credit, checked))
+                if not rank:
+                    break
+        if not photos:
+            continue
+        choice: int | None = 0
+        if rank:
+            filenames = None
+            if source == "Commons":
+                filenames = [
+                    urllib.parse.unquote(url.rsplit("/", 1)[-1]) for url, _, _ in photos
+                ]
+            choice = pick_story_image(
+                story, [item[0] for _, _, item in photos], filenames=filenames
+            )
+        if choice is None:
+            return no_photo("Visual review unavailable or inconclusive.")
+        if not 0 <= choice < len(photos):
+            story.image_notes.append(f"Visual review rejected all {source} photos.")
+            continue
+        story.image_url, story.image_credit, selected = photos[choice]
+        data, content_type, story.image_hash, story.image_dhash = selected
+        story.layout = "photo"
+        story.image_notes.append(
+            "Passed duplicate checks. "
+            + ("Gemini selected the photo." if rank else "Visual review disabled.")
+        )
+        return data, content_type
+    return no_photo("No eligible photo. Share the article link.")
 
 
 def post_mode() -> str:
@@ -340,9 +383,33 @@ def ensure_hashtags(caption: str) -> str:
 
 def photo_caption(story: Story) -> str:
     caption = ensure_hashtags(story.ai_caption or "")
-    if story.source and "Image credit:" not in caption:
+    if story.link not in caption:
+        caption += f"\n\nSource: {story.link}"
+    if story.image_credit:
+        caption += f"\n\n{story.image_credit}"
+    elif story.source and "Image credit:" not in caption:
         caption += f"\n\nImage credit: {story.publisher_label}"
     return caption
+
+
+def post_image(
+    story: Story, photo: bytes | None, *, vertical: bool
+) -> tuple[bytes | None, str | None]:
+    """Keep the complete photo, removing metadata and any unreviewed GIF frames."""
+    from PIL import Image, ImageOps
+
+    if post_mode() == "card":
+        renderer = render_story_card if vertical else render_feed_card
+        return renderer(story, None)
+    if not photo or post_mode() == "link":
+        return None, None
+    output = io.BytesIO()
+    with Image.open(io.BytesIO(photo), formats=("JPEG", "PNG", "GIF")) as image:
+        frame = ImageOps.exif_transpose(image).convert("RGB")
+        frame.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        frame.info.clear()
+        frame.save(output, "JPEG", quality=92)
+    return output.getvalue(), "image/jpeg"
 
 
 def should_publish_story(mode: str, breaking: bool, image_url: str | None) -> bool:
@@ -376,25 +443,25 @@ def publish_photo_story(
     so the feed-post upload cannot be recycled here. Failure is reported
     to the caller and must never fail the feed post.
     """
-    if (
-        story.post_status in {"published_photo", "published_link"}
-        and post_mode() != "link"
-    ):
+    if story.post_status == "published_link" or post_mode() == "link":
+        return False, None, "skipped_no_image"
+    if story.post_status == "published_photo":
         # A separate Story upload must use the same approved photo, even if
         # the publisher has changed what it serves at that URL.
         if (
             post_mode() == "photo"
             and story.image_hash
             and story.image_url
-            and _permitted(story.link)
-            and _permitted(story.image_url)
+            and (
+                is_commons_image(story.image_url)
+                if story.image_credit
+                else _permitted(story.link) and _permitted(story.image_url)
+            )
         ):
             if image_bytes is None:
                 image_bytes, _ = download_image(story.image_url)
             if not image_bytes or image_sha256(image_bytes) != story.image_hash:
-                story.image_notes.append(
-                    "Story reverted to artwork: photo changed or unavailable."
-                )
+                story.image_notes.append("Story skipped: photo changed or unavailable.")
                 image_bytes = None
         else:
             image_bytes = None
@@ -407,10 +474,14 @@ def publish_photo_story(
             supplied=image_bytes,
         )
     try:
-        image_bytes, image_content_type = render_story_card(story, image_bytes)
+        image_bytes, image_content_type = post_image(story, image_bytes, vertical=True)
     except (OSError, ValueError, SyntaxError):
         return False, None, "story_render_failed"
-    if not image_bytes or image_content_type not in IMAGE_EXTENSIONS:
+    if (
+        not image_bytes
+        or not image_content_type
+        or image_content_type not in IMAGE_EXTENSIONS
+    ):
         return False, None, "skipped_no_image"
     effective_token = resolve_page_token(page_id, access_token, graph_version)
     base = (
@@ -543,7 +614,7 @@ def publish_to_facebook(
     used_image_hashes: set[str] | None = None,
     used_image_dhashes: set[int] | None = None,
 ) -> tuple[bool, str | None, str]:
-    """Publish an approved branded JPEG or a Facebook link share."""
+    """Publish an approved photo, explicit card, or Facebook link share."""
     if not story.ai_caption or story.ai_status != "approved":
         return False, None, "skipped_unapproved_caption"
 
@@ -562,10 +633,17 @@ def publish_to_facebook(
             supplied=image_bytes,
         )
         try:
-            image_bytes, image_content_type = render_feed_card(story, photo)
+            image_bytes, image_content_type = post_image(story, photo, vertical=False)
         except (OSError, ValueError, SyntaxError):
-            return False, None, "feed_render_failed"
-        if image_bytes and image_content_type in IMAGE_EXTENSIONS:
+            if post_mode() == "card":
+                return False, None, "feed_render_failed"
+            story.image_notes.append("Photo conversion failed. Share the article link.")
+            image_bytes = None
+        if (
+            image_bytes
+            and image_content_type
+            and image_content_type in IMAGE_EXTENSIONS
+        ):
             caption = (
                 photo_caption(story)
                 if photo

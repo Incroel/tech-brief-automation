@@ -31,6 +31,8 @@ class Story:
     image_dhash: int | None = None
     image_notes: list[str] = field(default_factory=list)
     layout: str = ""
+    image_query: str = ""
+    image_credit: str = ""
 
     @property
     def publisher_label(self) -> str:
