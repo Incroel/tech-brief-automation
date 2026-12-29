@@ -27,7 +27,12 @@ from .history import (
 )
 from .models import Story
 from .pending import PendingStore
-from .publisher import publish_photo_story, publish_to_facebook, should_publish_story
+from .publisher import (
+    post_mode,
+    publish_photo_story,
+    publish_to_facebook,
+    should_publish_story,
+)
 from .utils import normalize_url
 
 
@@ -239,7 +244,9 @@ def select_and_publish(
                         max_age_hours=breaking_max_age_hours,
                         min_independent_sources=breaking_min_independent_sources,
                     )
-                if should_publish_story(story_mode, breaking, "branded_card"):
+                if post_mode() != "link" and should_publish_story(
+                    story_mode, breaking, "preview"
+                ):
                     story.story_status = "dry_run_preview"
         elif ai_status != "approved":
             story.post_status = f"skipped_{ai_status}"
@@ -263,8 +270,8 @@ def select_and_publish(
             story.post_id = post_id
             if ok:
                 posts_made += 1
-                if should_publish_story(
-                    story_mode, breaking, story.image_url or "branded_card"
+                if fb_status == "published_photo" and should_publish_story(
+                    story_mode, breaking, story.image_url or "card"
                 ):
                     try:
                         story_ok, story_id, story_status = publish_photo_story(
@@ -290,7 +297,7 @@ def select_and_publish(
                         stories_made += 1
                 elif (
                     story_mode or "all"
-                ).strip().lower() != "off" and not story.image_url:
+                ).strip().lower() != "off" and fb_status == "published_link":
                     story.story_status = "skipped_no_image"
                 posted_at = datetime.now(UTC).isoformat()
                 history["last_posted_at"] = posted_at
@@ -322,6 +329,9 @@ def select_and_publish(
                         "story_post_id": story.story_post_id,
                         "story_status": story.story_status,
                         "image_url": recorded_image_url,
+                        "image_credit": story.image_credit
+                        if recorded_image_url
+                        else "",
                         "image_hash": story.image_hash if recorded_image_url else "",
                         "image_dhash": story.image_dhash
                         if recorded_image_url

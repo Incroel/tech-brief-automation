@@ -46,8 +46,9 @@ a personal computer online.
 ## Editorial review
 
 Publishing dry runs package a static `preview.html` with captions, source
-links, decisions and embedded feed and Story JPEGs. Inspect the whole
-headline, credit and supporting text at phone size. Check figures against
+links, decisions and embedded feed and Story JPEGs when available. Check
+the photo subject and credit, especially for illustrative Commons images.
+Link fallbacks show a notice because Facebook controls the preview. Check figures against
 the article and confirm reuse rights before adding any photo host.
 The review page has no publish controls. Live posting still uses the
 workflow settings and editorial gate.

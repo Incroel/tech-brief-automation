@@ -107,3 +107,11 @@ verification. Runtime state is persisted in the GitHub Actions cache
   respect unavailable visual review. Record selection notes and feed layout.
 - Added dry-run previews to reporting, tuned the caption prompt and lowered
   the regular category diversity threshold to 30%. No live settings changed.
+
+## 2026-12-29 — Story-specific photography
+
+- Photo mode now uses an unframed publisher photo or a Gemini-reviewed
+  CC0/public-domain Wikimedia Commons image. Cache the search term with the
+  caption and retain the file credit, license and duplicate checks.
+- Preview and publish the same image treatment. Fall back to an article
+  link without a Story when no photo qualifies. Cards are opt-in.

@@ -14,8 +14,13 @@ from .ai import fallback_caption, generate_ai_caption
 from .config import OUTPUT_DIR
 from .history import recent_image_keys, story_age_hours
 from .models import Story
-from .publisher import ensure_hashtags, photo_caption, post_mode, story_image_bytes
-from .story_card import render_feed_card, render_story_card
+from .publisher import (
+    ensure_hashtags,
+    photo_caption,
+    post_image,
+    post_mode,
+    story_image_bytes,
+)
 from .utils import normalize_url
 
 
@@ -47,30 +52,29 @@ def _preview(stories: list[Story], history: dict[str, Any], now: datetime) -> st
         links = _link(story.link, "Article")
         if story.ai_status == "approved":
             vertical = story.story_status == "dry_run_preview"
-            photo = None
-            if mode != "link" or vertical:
-                photo, _ = story_image_bytes(story, *keys)
+            photo, _ = story_image_bytes(story, *keys)
             if photo and story.image_url:
                 links += _link(story.image_url, "Photo")
                 keys[0].add(normalize_url(story.image_url))
                 keys[1].add(story.image_hash)
                 if story.image_dhash is not None:
                     keys[2].add(story.image_dhash)
-            caption = (
-                photo_caption(story)
-                if photo and mode != "link"
-                else ensure_hashtags(caption)
-            )
-            if mode == "link":
+            caption = photo_caption(story) if photo else ensure_hashtags(caption)
+            labels: tuple[str, ...]
+            if photo:
+                labels = ("Feed and Story" if vertical else "Feed",)
+            elif mode == "card":
+                labels = ("Feed", "Story") if vertical else ("Feed",)
+            else:
                 visuals.append("<p>Facebook generates the link preview.</p>")
-            for label, renderer, enabled in (
-                ("Feed", render_feed_card, mode != "link"),
-                ("Story", render_story_card, vertical),
-            ):
-                if not enabled:
-                    continue
+                if vertical:
+                    story.story_status = "skipped_no_image"
+                labels = ()
+            for label in labels:
                 try:
-                    data, _ = renderer(story, photo)
+                    data, _ = post_image(story, photo, vertical=label == "Story")
+                    if not data:
+                        continue
                 except (OSError, ValueError, SyntaxError):
                     visuals.append(
                         f'<strong role="alert">{label} could not render. Check text length and assets.</strong>'
@@ -181,6 +185,7 @@ def write_outputs(
             f"- **Relevance score:** {story.score}",
             f"- **Article:** {story.link}",
             f"- **Image:** {story.image_url or 'None'}",
+            f"- **Image credit:** {story.image_credit or ('Publisher' if story.image_hash else 'None')}",
             f"- **Artwork:** {story.layout or 'Not rendered'} {' '.join(story.image_notes)}",
             f"- **AI status:** {story.ai_status}",
             f"- **AI decision note:** {story.ai_reason or 'None'}",
@@ -193,7 +198,9 @@ def write_outputs(
             story.summary or "No summary supplied.",
             "",
             "### Facebook caption",
-            story.ai_caption or "No caption generated.",
+            photo_caption(story)
+            if story.image_hash and story.post_status != "published_link"
+            else story.ai_caption or "No caption generated.",
             "",
             "---",
             "",

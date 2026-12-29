@@ -60,20 +60,22 @@ GitHub Actions: discover.yml (manual / Worker dispatch)
   HTTPS article and asset hosts listed in `FB_PHOTO_DOMAINS` (JPEG/PNG/GIF,
   ≤10 MB, ≤24 MP, at least 600 px on the long side and 300 px on the short
   side, aspect ratio within 3:1). Normalized URL, SHA-256 and 64-bit dHash
-  filter repeats. When enabled, Gemini must select a valid photo. The default
-  empty host list uses original artwork. `src/story_card.py` renders 4:5 feed
-  and 9:16 Story JPEGs for security, comparison, number, photo and headline
-  layouts. History retains the published feed layout.
+  filter repeats. With visual review enabled, `src/commons.py` searches for
+  CC0 or public-domain photos when publisher photos are unavailable or
+  rejected. These candidates require Gemini approval even when the publisher
+  host list is empty. Photo mode preserves the frame without overlays;
+  `src/story_card.py` renders cards only in explicit card mode. History
+  retains the published feed layout and Commons credit.
   A multipart request to `/{page_id}/photos` includes the caption, hashtags
-  and credit for an article photo. Render errors skip publishing; failed uploads fall back
+  and photo credit. Missing photos and failed uploads fall back
   to a link share (`message` + `link`) to
-  `/{page_id}/feed`. Set `FB_POST_MODE=link` to disable photo posting. Every approved post
-  also publishes a photo Story via an unpublished `/photos` upload
+  `/{page_id}/feed`. Set `FB_POST_MODE=link` to disable photo posting. Photo posts
+  can also publish a Story via an unpublished `/photos` upload
   followed by `POST /{page_id}/photo_stories` with the resulting
   `photo_id`, when `FB_STORY_MODE` is `all`
   (default) or `breaking` for breaking-lane posts; story failures never
   fail the feed post. A Story accompanying a photo must match the selected
-  file digest or use the branded graphic. No gallery uploads are made.
+  file digest or it is skipped. No gallery uploads are made.
 - **Artifacts:** `news_candidates.md`, `news_candidates.json`, and
   `feed_status.json` for full run observability (2-day retention). Publishing
   dry runs also generate a self-contained `preview.html` through the same

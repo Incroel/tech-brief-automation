@@ -77,12 +77,11 @@ flowchart LR
    40–60 word caption. The editor sees up to ten recent headlines to
    distinguish repeat coverage from updates. Nothing auto-posts on
    editorial AI failure or rejection.
-5. **Publish to Facebook** — photo mode uploads one branded 1080×1350
-   JPEG with caption, hashtags and a credit for any article photo. Photo
-   posts omit outbound links. Rendering errors stop the upload. If Meta
-   rejects the upload, the existing link-share fallback applies. Every approved
-   post also publishes a photo Story (`FB_STORY_MODE`: `all` default,
-   `breaking`, or `off`).
+5. **Publish to Facebook** — photo mode uploads one unframed photo with
+   caption, hashtags, article link and image credit. If no suitable photo
+   is available or Meta rejects the upload, share the article link instead.
+   Only photo uploads can also publish a Story (`FB_STORY_MODE`: `all`
+   default, `breaking`, or `off`).
 
 Runtime state (posted history, pending queue, polling state) is persisted
 in the GitHub Actions cache between runs — never committed to git.
@@ -166,7 +165,7 @@ It does not publish, predict Meta link previews or guarantee a subsequent
 live run selects the same stories. Discovery-only polling skips rendering.
 Dry runs can still make AI and permitted photo requests.
 
-`FB_PHOTO_DOMAINS` is empty by default: all uploaded artwork is original.
+`FB_PHOTO_DOMAINS` is empty by default, disabling publisher photo uploads.
 After confirming rights to use and adapt the photos, list exact HTTPS hosts
 for both articles and image files (including redirects), comma-separated,
 for example `news.example.org,cdn.example.org`. No wildcards or implicit
@@ -181,19 +180,25 @@ visual fingerprints. Resizing and recompression are often detectable;
 large crops and publisher branding can slip through. The retired
 `FB_MAX_POST_IMAGES` setting has no effect.
 
-With `GEMINI_PICK_IMAGE=true` and Gemini configured, one additional request
-per approved photo selection sends resized previews for relevance review.
-Gemini can reject all candidates, including a single image. An enabled but
-unavailable or inconclusive review selects original artwork. This is separate from
-caption approval. `FB_POST_MODE=card` uses original branded cards for both
-feed and Story. Use `link` for link shares. Facebook controls any preview
-on link shares, including the upload fallback.
+With `GEMINI_PICK_IMAGE=true`, `GEMINI_MODEL` and `GEMINI_API_KEY`, Gemini
+reviews resized previews. If no publisher photo qualifies, the automation
+searches Wikimedia Commons using a short subject from the caption editor.
+Only files identified as CC0 or public domain are considered. Gemini must
+approve a match. A photo caption labels it illustrative and includes the
+file page and license label. Check the file page during review: metadata
+can be incomplete or inaccurate. Commons needs no API key and availability
+is subject to Wikimedia's limits. Allow one Gemini request per nonempty
+batch (publisher, then Commons); provider quotas and fees apply.
 
-The renderer prioritizes security coverage, two labelled figures or one
-monetary amount matched against the RSS text, then an eligible photograph
-or illustrated headline. Matching checks the supplied text only. Review
-the facts and context before relying on numerical graphics. Square and
-portrait photos use a taller frame. Stories reserve space for Facebook's
+In photo mode the image keeps its aspect ratio without overlays. If review
+fails or no photo qualifies, Facebook controls the article preview, which
+may have a generic image or none. Link shares skip Stories. `FB_POST_MODE=link`
+always shares links. `FB_POST_MODE=card` explicitly selects original artwork.
+
+In card mode the renderer prioritizes security coverage, two labelled figures
+or one monetary amount matched against the RSS text, then an illustrated
+headline. Matching checks the supplied text only. Review
+the facts and context before relying on numerical graphics. Story cards reserve space for Facebook's
 controls and can include a complete sentence from the approved caption.
 The bundled Space Grotesk, Inter and IBM Plex Mono fonts come from
 [Google Fonts](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl);
